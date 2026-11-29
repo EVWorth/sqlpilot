@@ -1,10 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const sqliteExecuteMock = vi.hoisted(() => vi.fn());
+const sqliteRunQueryMock = vi.hoisted(() => vi.fn());
+const resultReleaseMock = vi.hoisted(() => vi.fn());
 vi.mock("../tauri-api", () => ({
-  api: { sqliteExecute: (...args: unknown[]) => sqliteExecuteMock(...args) },
+  api: {
+    sqliteRunQuery: (...args: unknown[]) => sqliteRunQueryMock(...args),
+    resultRelease: (...args: unknown[]) => resultReleaseMock(...args),
+  },
   CommandError: class CommandError extends Error {
     transaction?: string;
+    completedHandles?: unknown[];
   },
 }));
 
@@ -33,7 +38,8 @@ describe("connectionsLeft (#935)", () => {
 
 describe("noteSqliteTransaction (#935)", () => {
   beforeEach(() => {
-    sqliteExecuteMock.mockReset().mockResolvedValue([{ in_transaction: false }]);
+    sqliteRunQueryMock.mockReset().mockResolvedValue([{ result_id: "r1", row_count: 0, transaction: "none" }]);
+    resultReleaseMock.mockReset().mockResolvedValue(null);
     useTransactionStore.setState({ open: {}, openConnections: {} });
     useEditorStore.setState({ tabs: [tab("a", "lite-1"), tab("b", "lite-1")], activeTabId: "a" });
   });
@@ -51,15 +57,44 @@ describe("noteSqliteTransaction (#935)", () => {
     noteSqliteTransaction("lite-1", "open");
 
     useEditorStore.setState({ tabs: [tab("b", "lite-1")] });
-    expect(sqliteExecuteMock).not.toHaveBeenCalled();
+    expect(sqliteRunQueryMock).not.toHaveBeenCalled();
 
     useEditorStore.setState({ tabs: [tab("b", "conn-other")] });
-    expect(sqliteExecuteMock).toHaveBeenCalledWith("lite-1", "ROLLBACK");
+    expect(sqliteRunQueryMock).toHaveBeenCalledWith("lite-1", "ROLLBACK");
     await vi.waitFor(() => expect(useTransactionStore.getState().openConnections).toEqual({}));
+    // Nothing was stored, so there is nothing to release.
+    expect(resultReleaseMock).not.toHaveBeenCalled();
+  });
+
+  it("releases what the rollback left in the store", async () => {
+    sqliteRunQueryMock.mockResolvedValue([
+      { result_id: "r1", row_count: 2, transaction: "none" },
+      { result_id: "r2", row_count: 0, transaction: "none" },
+    ]);
+    noteSqliteTransaction("lite-1", "open");
+
+    useEditorStore.setState({ tabs: [] });
+
+    await vi.waitFor(() => expect(resultReleaseMock).toHaveBeenCalledWith(["r1"]));
+    expect(useTransactionStore.getState().openConnections).toEqual({});
+  });
+
+  it("releases a failed rollback's completed results and keeps what the connection reported", async () => {
+    const { CommandError } = await import("../tauri-api");
+    const failure = new CommandError("busy");
+    Object.assign(failure, { transaction: "open", completedHandles: [{ result_id: "r9", row_count: 1 }] });
+    sqliteRunQueryMock.mockRejectedValue(failure);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    noteSqliteTransaction("lite-1", "open");
+
+    useEditorStore.setState({ tabs: [] });
+
+    await vi.waitFor(() => expect(resultReleaseMock).toHaveBeenCalledWith(["r9"]));
+    expect(useTransactionStore.getState().openConnections).toEqual({ "lite-1": true });
   });
 
   it("keeps the flag when the rollback fails without saying", async () => {
-    sqliteExecuteMock.mockRejectedValue(new Error("gone"));
+    sqliteRunQueryMock.mockRejectedValue(new Error("gone"));
     vi.spyOn(console, "warn").mockImplementation(() => {});
     noteSqliteTransaction("lite-1", "open");
 

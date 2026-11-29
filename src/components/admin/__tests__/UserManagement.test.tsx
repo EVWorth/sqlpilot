@@ -4,10 +4,13 @@ import { UserManagement } from "../UserManagement";
 
 vi.mock("../../../lib/tauri-api", () => ({
   api: {
-    executeQuery: vi.fn(),
     getDatabases: vi.fn(),
   },
 }));
+
+// What `runStatement` runs through: the store run and the read back, tested
+// in `stored-rows.test.ts`. It takes the arguments `api.executeQuery` took.
+vi.mock("../../../lib/stored-rows", () => ({ runReadingRows: vi.fn() }));
 
 vi.mock("../CreateUserDialog", () => ({
   CreateUserDialog: ({ isOpen }: { isOpen: boolean }) =>
@@ -19,6 +22,7 @@ vi.mock("../ChangePasswordDialog", () => ({
     isOpen ? <div data-testid="change-password-dialog">ChangePasswordDialog</div> : null,
 }));
 
+import { runReadingRows } from "../../../lib/stored-rows";
 import { api } from "../../../lib/tauri-api";
 
 const mockUserResults = (users: Array<Record<string, string | null>>) => [
@@ -48,13 +52,13 @@ describe("UserManagement", () => {
   });
 
   it("shows loading state initially", async () => {
-    vi.mocked(api.executeQuery).mockReturnValue(new Promise(() => {}));
+    vi.mocked(runReadingRows).mockReturnValue(new Promise(() => {}));
     render(<UserManagement connectionId="conn-1" />);
     expect(screen.getByText("Loading users…")).toBeDefined();
   });
 
   it("renders user list after loading", async () => {
-    vi.mocked(api.executeQuery).mockResolvedValue(
+    vi.mocked(runReadingRows).mockResolvedValue(
       mockUserResults([
         { User: "root", Host: "localhost", account_locked: null, password_expired: null, password_last_changed: null },
         { User: "app", Host: "%", account_locked: "Y", password_expired: null, password_last_changed: null },
@@ -68,13 +72,13 @@ describe("UserManagement", () => {
   });
 
   it("shows error on fetch failure", async () => {
-    vi.mocked(api.executeQuery).mockRejectedValue("Access denied");
+    vi.mocked(runReadingRows).mockRejectedValue("Access denied");
     render(<UserManagement connectionId="conn-1" />);
     expect(await screen.findByText("Access denied")).toBeDefined();
   });
 
   it("filters users by search", async () => {
-    vi.mocked(api.executeQuery).mockResolvedValue(
+    vi.mocked(runReadingRows).mockResolvedValue(
       mockUserResults([
         { User: "root", Host: "localhost", account_locked: null, password_expired: null, password_last_changed: null },
         { User: "app_user", Host: "%", account_locked: null, password_expired: null, password_last_changed: null },
@@ -93,13 +97,13 @@ describe("UserManagement", () => {
   });
 
   it("shows 'No users found' when list is empty", async () => {
-    vi.mocked(api.executeQuery).mockResolvedValue(mockUserResults([]));
+    vi.mocked(runReadingRows).mockResolvedValue(mockUserResults([]));
     render(<UserManagement connectionId="conn-1" />);
     expect(await screen.findByText("No users found")).toBeDefined();
   });
 
   it("shows 'Select a user to view details' initially", async () => {
-    vi.mocked(api.executeQuery).mockResolvedValue(
+    vi.mocked(runReadingRows).mockResolvedValue(
       mockUserResults([
         { User: "root", Host: "localhost", account_locked: null, password_expired: null, password_last_changed: null },
       ]),
@@ -111,7 +115,7 @@ describe("UserManagement", () => {
   });
 
   it("shows user detail when a user row is clicked", async () => {
-    vi.mocked(api.executeQuery).mockResolvedValue(
+    vi.mocked(runReadingRows).mockResolvedValue(
       mockUserResults([
         { User: "root", Host: "localhost", account_locked: null, password_expired: null, password_last_changed: null },
       ]),
@@ -126,7 +130,7 @@ describe("UserManagement", () => {
   });
 
   it("opens CreateUserDialog on New button click", async () => {
-    vi.mocked(api.executeQuery).mockResolvedValue(mockUserResults([]));
+    vi.mocked(runReadingRows).mockResolvedValue(mockUserResults([]));
     render(<UserManagement connectionId="conn-1" />);
     await screen.findByText("No users found");
 
@@ -135,7 +139,7 @@ describe("UserManagement", () => {
   });
 
   it("shows locked badge for locked users", async () => {
-    vi.mocked(api.executeQuery).mockResolvedValue(
+    vi.mocked(runReadingRows).mockResolvedValue(
       mockUserResults([
         {
           User: "locked_user",
@@ -152,7 +156,7 @@ describe("UserManagement", () => {
   });
 
   it("shows expired badge for expired password users", async () => {
-    vi.mocked(api.executeQuery).mockResolvedValue(
+    vi.mocked(runReadingRows).mockResolvedValue(
       mockUserResults([
         {
           User: "expired_user",
@@ -169,7 +173,7 @@ describe("UserManagement", () => {
   });
 
   it("shows user count in footer", async () => {
-    vi.mocked(api.executeQuery).mockResolvedValue(
+    vi.mocked(runReadingRows).mockResolvedValue(
       mockUserResults([
         { User: "root", Host: "localhost", account_locked: null, password_expired: null, password_last_changed: null },
         { User: "app", Host: "%", account_locked: null, password_expired: null, password_last_changed: null },
@@ -188,7 +192,7 @@ describe("degraded user status (#440)", () => {
     // fills them with null, which rendered as "no badge" — indistinguishable
     // from an account that is genuinely fine. A locked account looking
     // unremarkable is the dangerous reading on an admin screen.
-    vi.mocked(api.executeQuery).mockImplementation((_conn: string, sql: string) => {
+    vi.mocked(runReadingRows).mockImplementation((_conn: string, sql: string) => {
       if (sql.includes("account_locked")) {
         return Promise.reject(new Error("Unknown column 'account_locked'"));
       }
@@ -215,7 +219,7 @@ describe("degraded user status (#440)", () => {
   });
 
   it("shows no unknown marker when the full query succeeds", async () => {
-    vi.mocked(api.executeQuery).mockResolvedValue(
+    vi.mocked(runReadingRows).mockResolvedValue(
       mockUserResults([{ User: "alice", Host: "%" }]) as never,
     );
 
@@ -229,7 +233,7 @@ describe("per-database privilege edits (#441)", () => {
   /** SHOW GRANTS / user-list / database-list responses for the editor. */
   function wireEditor() {
     vi.mocked(api.getDatabases).mockResolvedValue([{ name: "db1" }, { name: "db2" }] as never);
-    vi.mocked(api.executeQuery).mockImplementation((_conn: string, sql: string) => {
+    vi.mocked(runReadingRows).mockImplementation((_conn: string, sql: string) => {
       if (sql.startsWith("SHOW GRANTS")) {
         return Promise.resolve([
           {
@@ -319,7 +323,7 @@ describe("partial privilege failure (#439)", () => {
     // error left the user unable to tell what the server now holds.
     vi.mocked(api.getDatabases).mockResolvedValue([{ name: "db1" }] as never);
     let seen = 0;
-    vi.mocked(api.executeQuery).mockImplementation((_c: string, sql: string) => {
+    vi.mocked(runReadingRows).mockImplementation((_c: string, sql: string) => {
       if (sql.startsWith("SHOW GRANTS")) {
         return Promise.resolve([
           {
@@ -377,13 +381,13 @@ describe("partial privilege failure (#439)", () => {
      * promises into the same mock, so the id is part of the filter.
      */
     function dclCalls() {
-      return vi.mocked(api.executeQuery).mock.calls.filter(([id, sql]) =>
+      return vi.mocked(runReadingRows).mock.calls.filter(([id, sql]) =>
         id === "conn-1" && typeof sql === "string" && /^(GRANT|REVOKE|FLUSH)/.test(sql)
       );
     }
 
     async function openPrivilegesAndToggle() {
-      vi.mocked(api.executeQuery).mockImplementation(
+      vi.mocked(runReadingRows).mockImplementation(
         ((_c: string, sql: string) => {
           if (sql.startsWith("SHOW GRANTS")) return Promise.resolve([]) as never;
           if (/^(GRANT|REVOKE|FLUSH)/.test(sql)) return Promise.resolve([]) as never;

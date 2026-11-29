@@ -1,13 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const executeQuery = vi.hoisted(() => vi.fn());
+// The run itself, through the result store, is `stored-rows.ts`'s and tested
+// there. Here it is the seam, so these tests are about recording.
+const runReadingRows = vi.hoisted(() => vi.fn());
 const addEntry = vi.hoisted(() => vi.fn());
 const activeConnections = vi.hoisted(() => ({
   value: [] as { id: string; name: string; database?: string | null }[],
 }));
 
+vi.mock("../stored-rows", () => ({ runReadingRows }));
+
 vi.mock("../tauri-api", () => ({
-  api: { executeQuery },
+  api: {},
   CommandError: class CommandError extends Error {
     code?: number;
     sqlState?: string;
@@ -36,16 +40,16 @@ function result(overrides = {}) {
 describe("runStatement", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    executeQuery.mockResolvedValue([result()]);
+    runReadingRows.mockResolvedValue([result()]);
     activeConnections.value = [{ id: "conn-1", name: "prod", database: "app" }];
   });
 
   it("reads every row unless a limit is asked for", async () => {
     await runStatement({ connectionId: "conn-1", sql: "SHOW STATUS", origin: "admin" });
-    expect(executeQuery).toHaveBeenLastCalledWith("conn-1", "SHOW STATUS", undefined, undefined);
+    expect(runReadingRows).toHaveBeenLastCalledWith("conn-1", "SHOW STATUS", undefined, undefined);
 
     await runStatement({ connectionId: "conn-1", sql: "CALL big()", database: "app", origin: "routine", limit: 1000 });
-    expect(executeQuery).toHaveBeenLastCalledWith("conn-1", "CALL big()", "app", 1000);
+    expect(runReadingRows).toHaveBeenLastCalledWith("conn-1", "CALL big()", "app", 1000);
   });
 
   it("records the statement with its origin", async () => {
@@ -57,7 +61,7 @@ describe("runStatement", () => {
   });
 
   it("records one entry per statement", async () => {
-    executeQuery.mockResolvedValue([
+    runReadingRows.mockResolvedValue([
       result({ sql: "SELECT 1" }),
       result({ sql: "SELECT 2", rows: [["b"], ["c"]] }),
     ]);
@@ -72,7 +76,7 @@ describe("runStatement", () => {
 
   it("still records a statement that produced no result set", async () => {
     // A SET or a DDL statement ran, so it belongs in history.
-    executeQuery.mockResolvedValue([]);
+    runReadingRows.mockResolvedValue([]);
 
     await runStatement({ connectionId: "conn-1", sql: "SET @x = 1", origin: "editor" });
 
@@ -81,7 +85,7 @@ describe("runStatement", () => {
 
   it("counts nothing when a result reports no rows", async () => {
     // A result from a write reports a count and no `rows` array at all.
-    executeQuery.mockResolvedValue([{ query_id: "q", statement_index: 0, sql: "DELETE FROM t" }]);
+    runReadingRows.mockResolvedValue([{ query_id: "q", statement_index: 0, sql: "DELETE FROM t" }]);
 
     await runStatement({ connectionId: "conn-1", sql: "DELETE FROM t", origin: "grid" });
 
@@ -90,7 +94,7 @@ describe("runStatement", () => {
 
   it("records a failure with the driver's code", async () => {
     const { CommandError } = await import("../tauri-api");
-    executeQuery.mockRejectedValue(new CommandError("nope", { code: 1146, sqlState: "42S02" }));
+    runReadingRows.mockRejectedValue(new CommandError("nope", { code: 1146, sqlState: "42S02" }));
 
     await expect(
       runStatement({ connectionId: "conn-1", sql: "SELECT 1", origin: "admin" }),
@@ -102,7 +106,7 @@ describe("runStatement", () => {
   });
 
   it("rethrows so the caller still sees the failure", async () => {
-    executeQuery.mockRejectedValue(new Error("boom"));
+    runReadingRows.mockRejectedValue(new Error("boom"));
     await expect(
       runStatement({ connectionId: "conn-1", sql: "SELECT 1", origin: "grid" }),
     ).rejects.toThrow("boom");
@@ -110,7 +114,7 @@ describe("runStatement", () => {
 
   it("records nothing for a failure with no live connection", async () => {
     activeConnections.value = [];
-    executeQuery.mockRejectedValue(new Error("connection not found"));
+    runReadingRows.mockRejectedValue(new Error("connection not found"));
 
     await expect(
       runStatement({ connectionId: "gone", sql: "SELECT 1", origin: "grid" }),

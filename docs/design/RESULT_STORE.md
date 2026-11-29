@@ -1,8 +1,9 @@
 # Backend-owned results
 
-Status: done for the results grid. Every result the grid shows is kept in the
-store, with no setting to turn it off. What still reads whole results is
-listed under "What still reads whole results" below. Tracking issue: #967.
+Status: done for the frontend. Every query result the app runs is kept in the
+store, with no setting to turn it off; the callers that want values rather
+than a grid read theirs back at once ("What reads results whole" below).
+Tracking issue: #967.
 
 ## Why
 
@@ -172,18 +173,25 @@ result_release(result_ids)
   `DataSource.runStored`). That covers the editor, the schema tree's table and
   DDL tabs, history re-runs, statements from the designer and the routine
   viewer's DROP, and the refresh after a grid save.
-- **What still reads whole results.** These reads are for the app's own use,
-  not for the grid, and they stay on `execute_query` (`lib/run-statement.ts`):
-  - the admin tabs (status, users, replication, variables)
-  - EXPLAIN, whose plan the app parses
+- **What reads results whole.** The app's own reads, not the grid's, go
+  through `lib/run-statement.ts`, which runs them into the store too and reads
+  every row straight back (`runReadingRows` in `src/lib/stored-rows.ts`):
+  - the admin tabs and dialogs (status, users, roles, replication, variables)
   - row counts
-  - import and restore
+  - import, the schema tree's DROP, TRUNCATE and RENAME, and the grid save's
+    fallback when the tab's session cannot take the edits
+  - the routine viewer's result sets
 
-  They are small by nature, and keeping them in the store would add round
-  trips for nothing. The routine viewer draws a procedure's result sets in
-  its own table, so it asks for at most the editor's row limit, or 10,000
-  rows with the limit off. Agents on the MCP server read through the
-  executor in Rust, which caps their results itself.
+  It reads in windows of 1,000 rows, fetches any cell the window cut at
+  64 KiB whole, and releases the results before it returns, on a failure
+  (`completedHandles`) and when a read throws as well. The values are those
+  `execute_query` returned, and a SQLite connection goes to
+  `sqlite_run_query`. Nothing in the frontend calls `execute_query` or
+  `sqlite_execute` any more, and they are being removed from the backend.
+  The routine viewer draws a procedure's result sets in its own table, so it
+  asks for at most the editor's row limit, or 10,000 rows with the limit off.
+  Agents on the MCP server read through the executor in Rust, which caps
+  their results itself.
 - **A stored result** is a `QueryResult` with `rows` empty and a `stored`
   reference (`src/lib/stored-result.ts`), so result tabs, banners, history
   and paging read the same fields they always have. Its size is
@@ -217,9 +225,6 @@ free-memory check.
 
 ## What stays as it is
 
-- `execute_query` keeps returning whole results for callers that are not the
-  results grid and whose results are small: the admin tabs, the schema tree,
-  the routine viewer, EXPLAIN.
 - The row limit setting. It also protects the server from an accidental
   `SELECT *` on a huge table, so it stays a preference. Whether its default
   should rise once results are cheap to hold is a separate decision.

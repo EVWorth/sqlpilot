@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useGridEditing } from "../../../hooks/useGridEditing";
 import { generateUpdate, resolveEditTarget } from "../../../lib/sql-generator";
+import { runReadingRows } from "../../../lib/stored-rows";
 import { api } from "../../../lib/tauri-api";
 import { useProductionGuardStore } from "../../../stores/productionGuardStore";
 import { ResultsGrid } from "../ResultsGrid";
@@ -100,8 +101,12 @@ vi.mock("../../../hooks/useGridEditing", () => ({
 }));
 
 vi.mock("../../../lib/tauri-api", () => ({
-  api: { exportResults: vi.fn(), executeQuery: vi.fn(), getColumns: vi.fn(), getIndexes: vi.fn() },
+  api: { exportResults: vi.fn(), getColumns: vi.fn(), getIndexes: vi.fn() },
 }));
+
+// What `runStatement` runs through: the store run and the read back, tested
+// in `stored-rows.test.ts`. It takes the arguments `api.executeQuery` took.
+vi.mock("../../../lib/stored-rows", () => ({ runReadingRows: vi.fn() }));
 vi.mock("../../../lib/sql-generator", () => ({
   columnTypesOf: vi.fn(() => ({})),
   generateUpdate: vi.fn(() => "UPDATE ..."),
@@ -443,7 +448,7 @@ describe("saving edits safely", () => {
       { name: "name", is_primary_key: false, nullable: true },
     ] as never);
     vi.mocked(api.getIndexes).mockResolvedValue([] as never);
-    vi.mocked(api.executeQuery).mockResolvedValue([{ rows_affected: 1 }] as never);
+    vi.mocked(runReadingRows).mockResolvedValue([{ rows_affected: 1 }] as never);
     vi.mocked(resolveEditTarget).mockReturnValue({ editable: true, table: "users" });
   });
 
@@ -467,7 +472,7 @@ describe("saving edits safely", () => {
       fireEvent.click(screen.getByTestId("save-button"));
     });
 
-    expect(api.executeQuery).not.toHaveBeenCalled();
+    expect(runReadingRows).not.toHaveBeenCalled();
     expect(await screen.findByText(/joins tables/)).toBeDefined();
   });
 
@@ -501,7 +506,7 @@ describe("saving edits safely", () => {
       fireEvent.click(screen.getByTestId("save-button"));
     });
 
-    expect(api.executeQuery).not.toHaveBeenCalled();
+    expect(runReadingRows).not.toHaveBeenCalled();
     expect(await screen.findByText(/primary key/)).toBeDefined();
   });
 
@@ -533,7 +538,7 @@ describe("saving edits safely", () => {
   it("says so when a change matched no row", async () => {
     // The statement runs and affects zero rows, which is not an error — so the
     // save reported success whatever happened (#419).
-    vi.mocked(api.executeQuery).mockResolvedValue([{ rows_affected: 0 }] as never);
+    vi.mocked(runReadingRows).mockResolvedValue([{ rows_affected: 0 }] as never);
 
     render(<ResultsGrid />);
     await act(async () => {
@@ -566,7 +571,7 @@ describe("saving edits safely", () => {
       expect(asked.message).toContain("`users`");
       expect(asked.message).toContain("1 row(s) updated");
       // Nothing has run yet — the question comes first.
-      expect(api.executeQuery).not.toHaveBeenCalled();
+      expect(runReadingRows).not.toHaveBeenCalled();
     });
 
     it("writes nothing when the user declines", async () => {
@@ -581,7 +586,7 @@ describe("saving edits safely", () => {
       await waitFor(() => {
         expect(useProductionGuardStore.getState().pending).toBeNull();
       });
-      expect(api.executeQuery).not.toHaveBeenCalled();
+      expect(runReadingRows).not.toHaveBeenCalled();
       // The edits are still there to save again — declining is not discarding.
       expect(mockGridEditing.discardAll).not.toHaveBeenCalled();
     });
@@ -596,9 +601,9 @@ describe("saving edits safely", () => {
       useProductionGuardStore.getState().answer(true);
 
       await waitFor(() => {
-        expect(api.executeQuery).toHaveBeenCalled();
+        expect(runReadingRows).toHaveBeenCalled();
       });
-      const batch = vi.mocked(api.executeQuery).mock.calls[0][1];
+      const batch = vi.mocked(runReadingRows).mock.calls[0][1];
       expect(batch).toContain("UPDATE");
     });
 
@@ -608,7 +613,7 @@ describe("saving edits safely", () => {
       fireEvent.click(screen.getByTestId("save-button"));
 
       await waitFor(() => {
-        expect(api.executeQuery).toHaveBeenCalled();
+        expect(runReadingRows).toHaveBeenCalled();
       });
       expect(useProductionGuardStore.getState().pending).toBeNull();
     });

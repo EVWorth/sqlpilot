@@ -9,7 +9,6 @@ vi.mock("../../../lib/tauri-api", () => ({
     readFileContents: vi.fn(),
     readFileHead: vi.fn(),
     restoreDatabase: vi.fn(),
-    executeQuery: vi.fn(),
     getTables: vi.fn(),
     getColumns: vi.fn(),
   },
@@ -25,6 +24,10 @@ vi.mock("../../../lib/tauri-api", () => ({
   },
 }));
 
+// What `runStatement` runs through: the store run and the read back, tested
+// in `stored-rows.test.ts`. It takes the arguments `api.executeQuery` took.
+vi.mock("../../../lib/stored-rows", () => ({ runReadingRows: vi.fn() }));
+
 // ── Mock CSV parser and SQL import utils ──
 vi.mock("../../../lib/csv-parser", () => ({
   parseCSV: vi.fn(),
@@ -37,6 +40,7 @@ vi.mock("../../../lib/sql-import", () => ({
 
 import { parseCSV } from "../../../lib/csv-parser";
 import { splitSqlStatements } from "../../../lib/sql-import";
+import { runReadingRows } from "../../../lib/stored-rows";
 import { api } from "../../../lib/tauri-api";
 import { ImportDialog } from "../ImportDialog";
 
@@ -608,7 +612,7 @@ describe("ImportDialog (browser)", () => {
       { name: "name", data_type: "text", column_type: "text", nullable: true, is_primary_key: false },
       { name: "age", data_type: "int", column_type: "int", nullable: true, is_primary_key: false },
     ]);
-    vi.mocked(api.executeQuery).mockResolvedValue([]);
+    vi.mocked(runReadingRows).mockResolvedValue([]);
 
     const user = userEvent.setup();
     render(<ImportDialog {...defaultProps} />);
@@ -623,7 +627,7 @@ describe("ImportDialog (browser)", () => {
     await user.click(screen.getByText("Import CSV"));
 
     await waitFor(() => {
-      expect(api.executeQuery).toHaveBeenCalled();
+      expect(runReadingRows).toHaveBeenCalled();
     });
   });
 
@@ -644,7 +648,7 @@ describe("ImportDialog (browser)", () => {
       { name: "name", data_type: "text", column_type: "text", nullable: true, is_primary_key: false },
       { name: "age", data_type: "int", column_type: "int", nullable: true, is_primary_key: false },
     ]);
-    vi.mocked(api.executeQuery).mockResolvedValue([]);
+    vi.mocked(runReadingRows).mockResolvedValue([]);
 
     const user = userEvent.setup();
     render(<ImportDialog {...defaultProps} />);
@@ -682,7 +686,7 @@ describe("ImportDialog (browser)", () => {
       { name: "name", data_type: "text", column_type: "text", nullable: true, is_primary_key: false },
       { name: "age", data_type: "int", column_type: "int", nullable: true, is_primary_key: false },
     ]);
-    vi.mocked(api.executeQuery).mockResolvedValue([]);
+    vi.mocked(runReadingRows).mockResolvedValue([]);
 
     const user = userEvent.setup();
     render(<ImportDialog {...defaultProps} />);
@@ -716,7 +720,7 @@ describe("ImportDialog (browser)", () => {
       { name: "name", data_type: "text", column_type: "text", nullable: true, is_primary_key: false },
       { name: "age", data_type: "int", column_type: "int", nullable: true, is_primary_key: false },
     ]);
-    vi.mocked(api.executeQuery).mockRejectedValue("Duplicate entry");
+    vi.mocked(runReadingRows).mockRejectedValue("Duplicate entry");
 
     const user = userEvent.setup();
     render(<ImportDialog {...defaultProps} />);
@@ -741,7 +745,7 @@ describe("ImportDialog (browser)", () => {
     vi.mocked(api.pickFile).mockResolvedValue("/tmp/dump.sql");
     vi.mocked(api.readFileContents).mockResolvedValue("SELECT 1;");
     vi.mocked(splitSqlStatements).mockReturnValue(["SELECT 1"]);
-    vi.mocked(api.executeQuery).mockResolvedValue([]);
+    vi.mocked(runReadingRows).mockResolvedValue([]);
 
     const user = userEvent.setup();
     render(<ImportDialog {...defaultProps} />);
