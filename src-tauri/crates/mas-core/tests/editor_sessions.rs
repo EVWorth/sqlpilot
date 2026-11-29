@@ -331,6 +331,7 @@ async fn a_plan_sees_the_tabs_temporary_tables() {
         Route::Session("tab-1".to_string()),
         &manager,
         &executor,
+        &test_store(),
         id.clone(),
         "SELECT * FROM planned".to_string(),
         Some("test_db".to_string()),
@@ -669,4 +670,11 @@ async fn a_failed_run_off_a_session_reports_no_transaction_state() {
     assert_eq!(reported.transaction, None);
     let json = serde_json::to_value(&reported).expect("serialises");
     assert!(json.get("transaction").is_none(), "omitted: {json}");
+}
+
+/// A result store for EXPLAIN to run its plan through, as every result does.
+fn test_store() -> std::sync::Arc<mas_core::results::ResultStore> {
+    std::sync::Arc::new(
+        mas_core::results::ResultStore::in_memory(64 * 1024 * 1024).expect("a test result store"),
+    )
 }

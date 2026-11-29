@@ -1,16 +1,15 @@
 //! Where the rows of a run go.
 //!
-//! The executor's fetch loop does not know whether a result is returned
-//! whole or written to the result store. It hands each row it keeps to a
-//! [`RowSink`] and asks the sink for whatever stands for a finished
-//! statement: a [`QueryResult`] from [`CollectSink`], a [`ResultHandle`] from
-//! [`StoreSink`]. The limit, the offset, the timeout, cancelling and the
-//! multi-statement rules all live in the loop, once, and so cannot differ
-//! between the two.
+//! The executor's fetch loop hands each row it keeps to a [`RowSink`] and
+//! asks the sink for whatever stands for a finished statement. There is one
+//! sink, [`StoreSink`], which writes to the result store and returns a
+//! [`ResultHandle`]: every result in the app lives there
+//! (docs/design/RESULT_STORE.md). The limit, the offset, the timeout,
+//! cancelling and the multi-statement rules live in the loop.
 
 use crate::error::{Completed, CoreError};
-use crate::models::{ColumnMeta, QueryResult, ResultHandle, SqlValue, TruncationReason};
-use crate::query::executor::{build_select_result, columns_of, decode_row};
+use crate::models::{ColumnMeta, ResultHandle, SqlValue, TruncationReason};
+use crate::query::executor::{columns_of, decode_row};
 use crate::query::grid_edits::TransactionState;
 use crate::results::{ResultStore, ResultWriter, StoredResult};
 use sqlx::mysql::MySqlRow;
@@ -68,82 +67,6 @@ pub(crate) trait RowSink: Send {
 
     /// What a failed run carries of the statements that finished before it.
     fn completed(outputs: Vec<Self::Output>) -> Completed;
-}
-
-/// Keeps every row and returns each result whole.
-///
-/// Only for EXPLAIN, whose plan is a handful of rows; see
-/// `QueryExecutor::execute_routed`. The rows are held as the driver
-/// delivered them and decoded when the result set closes.
-pub(crate) struct CollectSink {
-    rows: Vec<MySqlRow>,
-}
-
-impl CollectSink {
-    pub(crate) fn new() -> Self {
-        Self { rows: Vec::new() }
-    }
-}
-
-impl RowSink for CollectSink {
-    type Output = QueryResult;
-
-    fn kept(&self) -> u64 {
-        self.rows.len() as u64
-    }
-
-    async fn push(&mut self, row: MySqlRow) -> Result<(), CoreError> {
-        self.rows.push(row);
-        Ok(())
-    }
-
-    async fn finish_rows(
-        &mut self,
-        info: StatementInfo,
-        truncation: Option<TruncationReason>,
-        shape: Option<Vec<ColumnMeta>>,
-    ) -> Result<QueryResult, CoreError> {
-        let result = build_select_result(
-            info.query_id,
-            info.statement_index,
-            info.sql,
-            &self.rows,
-            info.execution_time_ms,
-            truncation,
-            shape,
-        );
-        self.rows.clear();
-        Ok(result)
-    }
-
-    fn finish_count(&mut self, info: StatementInfo, rows_affected: u64) -> QueryResult {
-        QueryResult {
-            query_id: info.query_id,
-            statement_index: info.statement_index,
-            sql: info.sql,
-            columns: vec![],
-            rows: vec![],
-            rows_affected,
-            execution_time_ms: info.execution_time_ms,
-            warnings: vec![],
-            rows_truncated: false,
-            truncation_reason: None,
-            total_rows_available: None,
-            transaction: None,
-        }
-    }
-
-    async fn discard(&mut self) {
-        self.rows.clear();
-    }
-
-    fn set_transaction(output: &mut QueryResult, state: Option<TransactionState>) {
-        output.transaction = state;
-    }
-
-    fn completed(outputs: Vec<QueryResult>) -> Completed {
-        Completed::Results(outputs)
-    }
 }
 
 /// Rows handed to the store in one transaction.
@@ -711,27 +634,11 @@ mod tests {
     }
 
     #[test]
-    fn completed_outputs_keep_their_kind() {
-        assert!(matches!(
-            CollectSink::completed(vec![]),
-            Completed::Results(_)
-        ));
+    fn completed_outputs_are_handles() {
         let handles = vec![StoreSink::new(open_store(MIB).1).finish_count(info(0), 1)];
         match StoreSink::completed(handles) {
             Completed::Handles(handles) => assert_eq!(handles.len(), 1),
             Completed::Results(_) => panic!("handles became results"),
         }
-    }
-
-    #[test]
-    fn a_count_from_the_collecting_sink_is_what_it_always_was() {
-        let result = CollectSink::new().finish_count(info(3), 9);
-        assert_eq!(result.query_id, "q3");
-        assert_eq!(result.statement_index, 3);
-        assert_eq!(result.rows_affected, 9);
-        assert!(result.rows.is_empty() && result.columns.is_empty());
-        assert!(!result.rows_truncated);
-        assert_eq!(result.truncation_reason, None);
-        assert_eq!(result.total_rows_available, None);
     }
 }
