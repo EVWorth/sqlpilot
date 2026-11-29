@@ -38,48 +38,18 @@ pub async fn sqlite_list(state: State<'_, AppState>) -> Result<Vec<String>, Stri
     Ok(state.sqlite_manager.list())
 }
 
-#[tauri::command]
-// The SQL text is not recorded whole: it can carry data the log should not
-// keep. A redacted preview is enough to tell runs apart (#875).
-#[tracing::instrument(
-    skip(state, sql),
-    fields(sql_preview = %mas_core::query::redacted_preview(&sql, mas_core::query::LOG_PREVIEW_CHARS))
-)]
-#[specta::specta]
-pub async fn sqlite_execute(
-    state: State<'_, AppState>,
-    connection_id: String,
-    sql: String,
-    // The row limit and page offset, as `execute_query` takes them (#933).
-    // u32 because specta forbids exporting u64; widened for the executor.
-    limit: Option<u32>,
-    offset: Option<u32>,
-) -> Result<Vec<mas_sqlite::query::SqliteQueryResult>, mas_core::QueryError> {
-    let window = mas_sqlite::query::FetchWindow {
-        limit: limit.map(u64::from),
-        offset: offset.map(u64::from),
-    };
-    // Same shape as the MySQL path: the shared pane reads one error type
-    // whichever backend answered (#324).
-    state
-        .sqlite_executor
-        .execute_window(&connection_id, &sql, window)
-        .await
-        .map_err(|e| sqlite_query_error(&e))
-}
-
-/// [`sqlite_execute`], with the rows kept in the backend.
+/// Run a script on a SQLite connection with the rows kept in the backend.
 ///
-/// Same arguments, same semantics: the script is split the same way, the
-/// limit and offset apply to each result set, and every result says whether
-/// the connection is in a transaction. What differs is what comes back, as
-/// with `run_query` on MySQL: each statement yields a handle, its rows go
-/// to the result store, and the grid reads them with the `result_*`
-/// commands. The caller owns the results and frees them with
+/// The script is split as SQLite splits it, the limit and offset apply to
+/// each result set, and every result says whether the connection is in a
+/// transaction. As with `run_query` on MySQL, each statement yields a
+/// handle, its rows go to the result store, and the grid reads them with the
+/// `result_*` commands. The caller owns the results and frees them with
 /// `result_release`; on a failure that includes the ones in the error's
 /// `completedHandles`.
 #[tauri::command]
-// `sql` is skipped for the reason `sqlite_execute` gives (#875).
+// The SQL text is not recorded whole: it can carry data the log should not
+// keep. A redacted preview is enough to tell runs apart (#875).
 #[tracing::instrument(
     skip(state, sql),
     fields(sql_preview = %mas_core::query::redacted_preview(&sql, mas_core::query::LOG_PREVIEW_CHARS))
@@ -89,6 +59,8 @@ pub async fn sqlite_run_query(
     state: State<'_, AppState>,
     connection_id: String,
     sql: String,
+    // The row limit and page offset, as `run_query` takes them (#933).
+    // u32 because specta forbids exporting u64; widened for the executor.
     limit: Option<u32>,
     offset: Option<u32>,
 ) -> Result<Vec<ResultHandle>, mas_core::QueryError> {
@@ -223,17 +195,16 @@ fn store_error(err: mas_core::error::CoreError) -> mas_sqlite::error::SqliteErro
     mas_sqlite::error::SqliteError::Query(err.to_string())
 }
 
-/// A SQLite value as the store keeps it: what [`core_value`] makes of the
-/// same value on its way through `sqlite_execute`, so a result reads the
-/// same whichever command ran it. That includes a BLOB, which both show as
-/// its size and not its bytes.
+/// A SQLite value as the store keeps it. A BLOB shows as its size and not
+/// its bytes.
 fn stored_value(value: mas_sqlite::query::SqliteValue) -> SqlValue {
     use mas_sqlite::query::SqliteValue;
     match value {
         SqliteValue::Null => SqlValue::Null,
         SqliteValue::Integer(i) => SqlValue::Int(i),
-        // JSON has no NaN or infinity, so `sqlite_execute` shows them as
-        // NULL. (SQLite itself stores NaN as NULL; an infinity it keeps.)
+        // NaN and infinity show as NULL, as they always have: the grid
+        // received results as JSON, which has neither. (SQLite itself
+        // stores NaN as NULL; an infinity it keeps.)
         SqliteValue::Real(f) if !f.is_finite() => SqlValue::Null,
         SqliteValue::Real(f) => SqlValue::Float(f),
         SqliteValue::Text(s) => SqlValue::String(s),
@@ -268,8 +239,7 @@ fn handle(r: mas_sqlite::query::StreamedResult<Option<StoredResult>>) -> ResultH
         // result set has no rows.
         columns: r.columns.into_iter().map(core_column).collect(),
         row_count,
-        // What SQLite counted as changed, as `sqlite_execute` reports it:
-        // zero for a SELECT.
+        // What SQLite counted as changed: zero for a SELECT.
         rows_affected: r.rows_affected,
         execution_time_ms: r.execution_time_ms,
         warnings: r.warnings,
@@ -283,29 +253,12 @@ fn handle(r: mas_sqlite::query::StreamedResult<Option<StoredResult>>) -> ResultH
     }
 }
 
-/// A SQLite failure in the shape the shared pane reads.
-///
-/// A statement-tagged failure (#928) carries its index and, from the second
-/// statement on, what the statements before it returned, as the MySQL path
-/// reports them. It also says whether the connection is still inside a
-/// transaction, as #917 does for a MySQL session (#935).
+/// A SQLite failure in the shape the shared pane reads, as the MySQL path
+/// reports one (#324). [`run_into_store`] adds the statement index, the
+/// handles that completed and the transaction state (#928, #935).
 fn sqlite_query_error(err: &mas_sqlite::error::SqliteError) -> mas_core::QueryError {
     use mas_sqlite::error::SqliteError;
     match err {
-        SqliteError::AtStatement {
-            index,
-            source,
-            completed,
-            in_transaction,
-        } => {
-            let mut reported = sqlite_query_error(source).at_statement(*index);
-            if *index > 0 && !completed.is_empty() {
-                reported.completed_results =
-                    Some(completed.iter().cloned().map(core_result).collect());
-            }
-            reported.transaction = Some(transaction_state(*in_transaction));
-            reported
-        }
         SqliteError::Rusqlite(inner) => {
             mas_core::QueryError::from_rusqlite(inner, &err.to_string())
         }
@@ -321,34 +274,6 @@ fn sqlite_query_error(err: &mas_sqlite::error::SqliteError) -> mas_core::QueryEr
     }
 }
 
-/// A SQLite result as the shared result type, for `completed_results`, which
-/// the frontend reads as MySQL-shaped results whichever backend failed.
-fn core_result(r: mas_sqlite::query::SqliteQueryResult) -> mas_core::models::query::QueryResult {
-    use mas_core::models::query::{QueryResult, TruncationReason};
-    use mas_sqlite::query::SqliteTruncationReason;
-    QueryResult {
-        query_id: r.query_id,
-        statement_index: r.statement_index,
-        sql: r.sql,
-        columns: r.columns.into_iter().map(core_column).collect(),
-        rows: r
-            .rows
-            .into_iter()
-            .map(|row| row.into_iter().map(core_value).collect())
-            .collect(),
-        rows_affected: r.rows_affected,
-        execution_time_ms: r.execution_time_ms,
-        warnings: r.warnings,
-        rows_truncated: r.rows_truncated,
-        truncation_reason: r.truncation_reason.map(|reason| match reason {
-            SqliteTruncationReason::RowLimit => TruncationReason::RowLimit,
-            SqliteTruncationReason::MemoryGuard => TruncationReason::MemoryGuard,
-        }),
-        total_rows_available: None,
-        transaction: Some(transaction_state(r.in_transaction)),
-    }
-}
-
 /// `is_autocommit()`'s answer in the shared transaction type.
 fn transaction_state(in_transaction: bool) -> mas_core::query::TransactionState {
     use mas_core::query::TransactionState;
@@ -356,21 +281,6 @@ fn transaction_state(in_transaction: bool) -> mas_core::query::TransactionState 
         TransactionState::Open
     } else {
         TransactionState::None
-    }
-}
-
-/// The SQLite executor only produces null, integers, reals and text.
-fn core_value(v: serde_json::Value) -> SqlValue {
-    match v {
-        serde_json::Value::Null => SqlValue::Null,
-        serde_json::Value::Bool(b) => SqlValue::Bool(b),
-        serde_json::Value::Number(n) => match (n.as_i64(), n.as_u64()) {
-            (Some(i), _) => SqlValue::Int(i),
-            (None, Some(u)) => SqlValue::UInt(u),
-            _ => n.as_f64().map_or(SqlValue::Null, SqlValue::Float),
-        },
-        serde_json::Value::String(s) => SqlValue::String(s),
-        other => SqlValue::String(other.to_string()),
     }
 }
 
@@ -473,70 +383,86 @@ mod tests {
     use mas_sqlite::error::SqliteError;
     use mas_sqlite::query::SqliteQueryExecutor;
 
-    async fn run(sql: &str) -> mas_core::QueryError {
-        let manager = Arc::new(SqliteConnectionManager::new());
-        manager.open("c", ":memory:").expect("opens");
-        let err = SqliteQueryExecutor::new(manager)
-            .execute("c", sql)
+    /// A failed script, as the frontend gets it, and the store it ran on.
+    async fn fail(executor: &SqliteQueryExecutor, sql: &str) -> mas_core::QueryError {
+        let store = Arc::new(ResultStore::in_memory(64 * MIB).expect("store"));
+        run_into_store(executor, &store, "c", sql, all())
             .await
-            .expect_err("the script fails");
-        sqlite_query_error(&err)
+            .expect_err("the script fails")
+    }
+
+    /// Run setup statements, keeping nothing.
+    async fn setup(executor: &SqliteQueryExecutor, store: &Arc<ResultStore>, sql: &str) {
+        let handles = run_into_store(executor, store, "c", sql, all())
+            .await
+            .expect("setup runs");
+        let ids: Vec<String> = handles.into_iter().map(|h| h.result_id).collect();
+        store.release(&ids);
     }
 
     #[tokio::test]
-    async fn a_second_statement_failure_reports_index_and_earlier_results() {
-        let reported = run("SELECT 1, 1.5, 'a', NULL; SELECT * FROM missing; SELECT 3").await;
+    async fn a_second_statement_failure_reports_index_and_earlier_handles() {
+        let (store, executor) = store_and_executor(64 * MIB);
+        let reported = run_into_store(
+            &executor,
+            &store,
+            "c",
+            "SELECT 1, 1.5, 'a', NULL; SELECT * FROM missing; SELECT 3",
+            all(),
+        )
+        .await
+        .expect_err("the script fails");
         assert_eq!(reported.message, "no such table: missing");
         assert_eq!(reported.code, Some(1));
         assert_eq!(reported.statement_index, Some(1));
         let completed = reported
-            .completed_results
+            .completed_handles
             .clone()
             .expect("earlier results kept");
         assert_eq!(completed.len(), 1);
         assert_eq!(completed[0].sql, "SELECT 1, 1.5, 'a', NULL");
         assert_eq!(
-            completed[0].rows[0],
-            vec![
+            stored_rows(&store, &completed[0]),
+            vec![vec![
                 SqlValue::Int(1),
                 SqlValue::Float(1.5),
                 SqlValue::String("a".into()),
                 SqlValue::Null,
-            ]
+            ]]
         );
         let json = serde_json::to_value(&reported).expect("serialises");
         assert_eq!(json["statementIndex"], 1);
-        assert_eq!(json["completedResults"][0]["statement_index"], 0);
+        assert_eq!(json["completedHandles"][0]["statement_index"], 0);
+        assert!(json.get("completedResults").is_none());
     }
 
     #[tokio::test]
     async fn a_first_statement_failure_has_index_zero_and_no_results() {
-        let reported = run("SELECT * FROM missing; SELECT 1").await;
+        let (_, executor) = store_and_executor(MIB);
+        let reported = fail(&executor, "SELECT * FROM missing; SELECT 1").await;
         assert_eq!(reported.statement_index, Some(0));
+        assert!(reported.completed_handles.is_none());
         assert!(reported.completed_results.is_none());
     }
 
     #[tokio::test]
     async fn an_earlier_result_keeps_its_truncation_and_transaction() {
-        let manager = Arc::new(SqliteConnectionManager::new());
-        manager.open("c", ":memory:").expect("opens");
+        let (store, executor) = store_and_executor(64 * MIB);
         let window = mas_sqlite::query::FetchWindow {
             limit: Some(1),
             offset: None,
         };
-        let err = SqliteQueryExecutor::new(manager)
-            .execute_window(
-                "c",
-                "SELECT 1 UNION ALL SELECT 2; SELECT * FROM missing",
-                window,
-            )
-            .await
-            .expect_err("the script fails");
-        let completed = sqlite_query_error(&err)
-            .completed_results
-            .expect("earlier results kept");
-        assert_eq!(completed[0].rows.len(), 1);
-        assert!(completed[0].rows_truncated);
+        let reported = run_into_store(
+            &executor,
+            &store,
+            "c",
+            "SELECT 1 UNION ALL SELECT 2; SELECT * FROM missing",
+            window,
+        )
+        .await
+        .expect_err("the script fails");
+        let completed = reported.completed_handles.expect("earlier results kept");
+        assert_eq!(completed[0].row_count, 1);
         assert_eq!(
             completed[0].truncation_reason,
             Some(mas_core::models::query::TruncationReason::RowLimit)
@@ -550,23 +476,13 @@ mod tests {
     #[tokio::test]
     async fn a_failure_reports_whether_the_connection_is_in_a_transaction() {
         use mas_core::query::TransactionState;
-        let manager = Arc::new(SqliteConnectionManager::new());
-        manager.open("c", ":memory:").expect("opens");
-        let executor = SqliteQueryExecutor::new(manager);
-        let err = executor
-            .execute("c", "BEGIN; SELECT * FROM missing")
-            .await
-            .expect_err("fails");
-        let reported = sqlite_query_error(&err);
+        let (store, executor) = store_and_executor(MIB);
+        let reported = fail(&executor, "BEGIN; SELECT * FROM missing").await;
         assert_eq!(reported.transaction, Some(TransactionState::Open));
         let json = serde_json::to_value(&reported).expect("serialises");
         assert_eq!(json["transaction"], "open");
-        executor.execute("c", "ROLLBACK").await.expect("rolls back");
-        let err = executor
-            .execute("c", "SELECT * FROM missing")
-            .await
-            .expect_err("fails");
-        let reported = sqlite_query_error(&err);
+        setup(&executor, &store, "ROLLBACK").await;
+        let reported = fail(&executor, "SELECT * FROM missing").await;
         assert_eq!(reported.transaction, Some(TransactionState::None));
     }
 
@@ -600,58 +516,95 @@ mod tests {
            ('text in an integer column', 2, 7, 'text in a blob column', x'ff', 1)";
 
     #[tokio::test]
-    async fn a_stored_run_reads_back_as_what_sqlite_execute_returns() {
+    async fn a_stored_run_reads_back_every_value_as_sqlite_holds_it() {
         let (store, executor) = store_and_executor(64 * MIB);
-        executor.execute("c", MULTI_TYPE).await.expect("fills m");
+        setup(&executor, &store, MULTI_TYPE).await;
         let script = "SELECT * FROM m ORDER BY rowid; SELECT count(*) AS n, 'x' AS label FROM m; \
                       SELECT i FROM m WHERE i = 12345; UPDATE m SET r = r WHERE i = 1";
 
-        let whole = executor.execute("c", script).await.expect("executes");
         let handles = run_into_store(&executor, &store, "c", script, all())
             .await
             .expect("runs");
-        assert_eq!(handles.len(), whole.len());
-
-        for (handle, result) in handles.iter().zip(whole) {
-            let result = core_result(result);
-            assert_eq!(handle.statement_index, result.statement_index);
-            assert_eq!(handle.sql, result.sql);
-            assert_eq!(handle.rows_affected, result.rows_affected);
-            assert_eq!(handle.truncation_reason, result.truncation_reason);
-            assert_eq!(handle.transaction, result.transaction);
-            assert_eq!(handle.row_count, result.rows.len() as u64);
-            let names = |columns: &[ColumnMeta]| {
-                columns
-                    .iter()
-                    .map(|c| (c.name.clone(), c.data_type.clone()))
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(names(&handle.columns), names(&result.columns));
-            if handle.row_count == 0 {
-                // No table: the id is one the store does not know.
-                let err = store.rows(&handle.result_id, &[]).expect_err("no table");
-                assert!(matches!(err, mas_core::error::CoreError::NotFound(_)));
-                continue;
-            }
-            // Value for value, variant for variant.
-            let stored = stored_rows(&store, handle);
-            assert_eq!(stored.len(), result.rows.len());
-            for (stored, returned) in stored.iter().zip(&result.rows) {
-                for (a, b) in stored.iter().zip(returned) {
-                    assert_eq!(std::mem::discriminant(a), std::mem::discriminant(b));
-                    assert_eq!(a, b);
-                }
-            }
-            // And the same on the wire, which is where the grid meets it.
-            let wire = |rows: &[Vec<SqlValue>]| {
-                let wire: Vec<Vec<mas_core::results::WireValue>> = rows
-                    .iter()
-                    .map(|row| row.iter().cloned().map(Into::into).collect())
-                    .collect();
-                serde_json::to_value(wire).expect("serialises")
-            };
-            assert_eq!(wire(&stored), wire(&result.rows));
+        assert_eq!(handles.len(), 4);
+        for (index, handle) in handles.iter().enumerate() {
+            assert_eq!(handle.statement_index, index);
+            assert_eq!(handle.truncation_reason, None);
+            assert_eq!(
+                handle.transaction,
+                Some(mas_core::query::TransactionState::None)
+            );
+            assert!(handle.columns.iter().all(|c| c.data_type == "TEXT"));
         }
+        assert_eq!(handles[0].sql, "SELECT * FROM m ORDER BY rowid");
+        let names: Vec<&str> = handles[0].columns.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["i", "r", "t", "b", "n", "big"]);
+
+        // Value for value, variant for variant: NaN and infinity read as
+        // NULL, a BLOB as its size, and a value in a column of another
+        // affinity as SQLite converted it.
+        let text = |value: &str| SqlValue::String(value.to_string());
+        let expected = vec![
+            vec![
+                SqlValue::Int(1),
+                SqlValue::Float(1.5),
+                text("one"),
+                text("<blob 3 bytes>"),
+                SqlValue::Null,
+                SqlValue::Int(i64::MAX),
+            ],
+            vec![
+                SqlValue::Int(-2),
+                SqlValue::Float(-0.0),
+                text(""),
+                text("<blob 0 bytes>"),
+                SqlValue::Null,
+                SqlValue::Int(i64::MIN),
+            ],
+            vec![
+                SqlValue::Int(3),
+                SqlValue::Float(1e300),
+                text("trois é 日本"),
+                text("<blob 70000 bytes>"),
+                text("text in an untyped column"),
+                SqlValue::Int(0),
+            ],
+            vec![
+                SqlValue::Null,
+                SqlValue::Null,
+                SqlValue::Null,
+                SqlValue::Null,
+                SqlValue::Float(4.25),
+                SqlValue::Int(9_007_199_254_740_993),
+            ],
+            vec![
+                text("text in an integer column"),
+                SqlValue::Float(2.0),
+                text("7"),
+                text("text in a blob column"),
+                text("<blob 1 bytes>"),
+                SqlValue::Int(1),
+            ],
+        ];
+        let stored = stored_rows(&store, &handles[0]);
+        assert_eq!(stored, expected);
+        for (stored, expected) in stored.iter().zip(&expected) {
+            for (a, b) in stored.iter().zip(expected) {
+                assert_eq!(
+                    std::mem::discriminant(a),
+                    std::mem::discriminant(b),
+                    "{a:?} vs {b:?}"
+                );
+            }
+        }
+        assert_eq!(
+            stored_rows(&store, &handles[1]),
+            vec![vec![SqlValue::Int(5), text("x")]]
+        );
+        // No rows: no table, and an id the store does not know.
+        let err = store
+            .rows(&handles[2].result_id, &[])
+            .expect_err("no table");
+        assert!(matches!(err, mas_core::error::CoreError::NotFound(_)));
 
         // Four statements, two with rows.
         assert_eq!(handles[0].row_count, 5);
@@ -692,17 +645,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_stored_run_pages_and_reports_the_row_limit_as_sqlite_execute_does() {
+    async fn a_stored_run_pages_and_reports_the_row_limit() {
         let (store, executor) = store_and_executor(64 * MIB);
-        executor
-            .execute(
-                "c",
-                "CREATE TABLE t(x INTEGER); \
-                 WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 2500) \
-                 INSERT INTO t SELECT x FROM c",
-            )
-            .await
-            .expect("fills t");
+        setup(
+            &executor,
+            &store,
+            "CREATE TABLE t(x INTEGER); \
+             WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 2500) \
+             INSERT INTO t SELECT x FROM c",
+        )
+        .await;
         let page = |limit, offset| mas_sqlite::query::FetchWindow {
             limit: Some(limit),
             offset: Some(offset),
@@ -740,16 +692,15 @@ mod tests {
     #[tokio::test]
     async fn a_failing_stored_run_hands_back_what_completed_and_leaves_nothing_else() {
         let (store, executor) = store_and_executor(64 * MIB);
-        executor
-            .execute(
-                "c",
-                "CREATE TABLE t(x INTEGER); \
-                 WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 1500) \
-                 INSERT INTO t SELECT x FROM c; \
-                 INSERT INTO t VALUES (-9223372036854775808)",
-            )
-            .await
-            .expect("fills t");
+        setup(
+            &executor,
+            &store,
+            "CREATE TABLE t(x INTEGER); \
+             WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 1500) \
+             INSERT INTO t SELECT x FROM c; \
+             INSERT INTO t VALUES (-9223372036854775808)",
+        )
+        .await;
 
         // The third statement fails after its first batch is in the store.
         let reported = run_into_store(
@@ -794,7 +745,7 @@ mod tests {
         let ids: Vec<String> = completed.into_iter().map(|h| h.result_id).collect();
         store.release(&ids);
         assert_eq!(store.table_count().expect("count"), 0);
-        executor.execute("c", "ROLLBACK").await.expect("rolls back");
+        setup(&executor, &store, "ROLLBACK").await;
 
         // A failure at the first statement: an index, no handles.
         let reported = run_into_store(&executor, &store, "c", "SELECT * FROM missing", all())

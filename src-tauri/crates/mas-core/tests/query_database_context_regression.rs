@@ -1,4 +1,6 @@
+mod common;
 use chrono::Utc;
+use common::Collect;
 use mas_core::connection::ConnectionManager;
 use mas_core::models::ConnectionProfile;
 use mas_core::query::QueryExecutor;
@@ -42,7 +44,7 @@ async fn test_execute_select_with_explicit_database_context() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT id, username FROM users ORDER BY id LIMIT 1",
             Some("test_db".to_string()),

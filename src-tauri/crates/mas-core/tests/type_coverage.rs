@@ -4,6 +4,8 @@
 //! table so they can run in parallel and the file stays self-contained rather
 //! than depending on seed.sql.
 
+mod common;
+use common::Collect;
 use mas_core::connection::{self, ConnectionManager};
 use mas_core::models::SqlValue;
 use mas_core::query::QueryExecutor;
@@ -60,7 +62,7 @@ async fn probe(table: &str, select_list: &str) -> Vec<SqlValue> {
 
     macro_rules! run {
         ($sql:expr) => {
-            exec.execute(&conn.id, &$sql, None, None, None)
+            exec.collect(&conn.id, &$sql, None, None, None)
                 .await
                 .unwrap()
         };

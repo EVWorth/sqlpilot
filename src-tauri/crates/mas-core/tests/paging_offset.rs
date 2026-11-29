@@ -1,4 +1,6 @@
+mod common;
 use chrono::Utc;
+use common::Collect;
 use mas_core::connection::ConnectionManager;
 use mas_core::models::ConnectionProfile;
 use mas_core::query::QueryExecutor;
@@ -81,7 +83,7 @@ async fn offset_skips_rows_and_limit_bounds_the_page() {
     let (executor, id) = executor().await;
 
     let page1 = executor
-        .execute(
+        .collect(
             &id,
             "SELECT n FROM test_db.paging_probe ORDER BY n",
             Some("test_db".to_string()),
@@ -91,7 +93,7 @@ async fn offset_skips_rows_and_limit_bounds_the_page() {
         .await
         .unwrap();
     let page2 = executor
-        .execute(
+        .collect(
             &id,
             "SELECT n FROM test_db.paging_probe ORDER BY n",
             Some("test_db".to_string()),
@@ -116,7 +118,7 @@ async fn last_page_comes_back_short() {
     let (executor, id) = executor().await;
 
     let results = executor
-        .execute(
+        .collect(
             &id,
             "SELECT n FROM test_db.paging_probe ORDER BY n",
             Some("test_db".to_string()),
@@ -137,7 +139,7 @@ async fn offset_past_the_end_returns_nothing_rather_than_failing() {
     let (executor, id) = executor().await;
 
     let results = executor
-        .execute(
+        .collect(
             &id,
             "SELECT n FROM test_db.paging_probe",
             Some("test_db".to_string()),
@@ -164,11 +166,11 @@ async fn pages_statements_an_appended_offset_could_not_reach() {
         "SELECT n FROM test_db.paging_probe ORDER BY n -- trailing comment",
     ] {
         let first = executor
-            .execute(&id, sql, Some("test_db".to_string()), Some(2), None)
+            .collect(&id, sql, Some("test_db".to_string()), Some(2), None)
             .await
             .unwrap_or_else(|e| panic!("{sql} failed: {e}"));
         let second = executor
-            .execute(&id, sql, Some("test_db".to_string()), Some(2), Some(2))
+            .collect(&id, sql, Some("test_db".to_string()), Some(2), Some(2))
             .await
             .unwrap_or_else(|e| panic!("{sql} offset failed: {e}"));
 
@@ -189,7 +191,7 @@ async fn each_statement_in_a_batch_is_paged_from_its_own_start() {
     let (executor, id) = executor().await;
 
     let results = executor
-        .execute(
+        .collect(
             &id,
             "SELECT n FROM test_db.paging_probe ORDER BY n; \
              SELECT n FROM test_db.paging_probe ORDER BY n",

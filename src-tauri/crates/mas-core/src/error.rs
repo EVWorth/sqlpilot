@@ -40,9 +40,6 @@ pub enum CoreError {
     #[error("Connection pool exhausted: {0}")]
     PoolExhausted(String),
 
-    #[error("Out of memory: {0}")]
-    OutOfMemory(String),
-
     /// The result store reached its size budget, so a batch of rows was not
     /// written. Its own variant because the caller does not fail on it: it
     /// stops reading rows and reports the result as truncated.

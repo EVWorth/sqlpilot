@@ -237,76 +237,16 @@ pub async fn list_connections(state: State<'_, AppState>) -> Result<Vec<Connecti
 }
 
 // Query commands
+/// Run SQL with the rows kept in the backend.
+///
+/// Each statement yields a handle, its rows go to the result store, and the
+/// grid reads them a window at a time with [`result_window`]. The caller
+/// owns the results and frees them with [`result_release`]; on a failure
+/// that includes the ones in the error's `completedHandles`.
 #[tauri::command]
 // `sql` is skipped and only a redacted preview is recorded: the admin dialogs
 // send `CREATE USER ... IDENTIFIED BY '<password>'` through here, and the
 // span lands in the DEBUG log file (#875).
-#[tracing::instrument(
-    skip(state, sql),
-    fields(
-        connection_id = %connection_id,
-        sql_preview = %mas_core::query::redacted_preview(&sql, mas_core::query::LOG_PREVIEW_CHARS),
-    )
-)]
-#[specta::specta]
-pub async fn execute_query(
-    state: State<'_, AppState>,
-    connection_id: String,
-    sql: String,
-    database: Option<String>,
-    // u32: specta forbids exporting u64, and a LIMIT above 4.29e9 is
-    // meaningless. Widened back for the executor below.
-    limit: Option<u32>,
-    // Rows to skip before the first one kept, so the grid can page through a
-    // result the row limit would otherwise cut off at page one (#391).
-    offset: Option<u32>,
-    // The editor tab running this, so it lands on that tab's own session and
-    // what one run set up is there for the next (#731). Absent for everything
-    // that is not an editor tab — the schema tree, the designer — which keep
-    // taking whichever shared connection is free. Grid edits have their own
-    // command, `apply_grid_edits`, which lands them on the tab's session.
-    session: Option<String>,
-) -> Result<Vec<QueryResult>, QueryError> {
-    let executor = &state.query_executor;
-    let (limit, offset) = (limit.map(u64::from), offset.map(u64::from));
-    let results = match session {
-        Some(session) => {
-            executor
-                .execute_in_session(&session, connection_id, sql, database, limit, offset)
-                .await
-        }
-        None => {
-            executor
-                .execute_owned(connection_id, sql, database, limit, offset)
-                .await
-        }
-    };
-    // Structured rather than a string: the history panel needs to tell a
-    // missing table from a syntax error, and the driver already knows which
-    // it was (#324).
-    let results = results.map_err(|e| {
-        tracing::error!(error = %mas_core::query::log_safe_error(&e), "Query execution failed");
-        QueryError::from_core(&e)
-    })?;
-    let total_rows: u64 = results.iter().map(|r| r.rows_affected).sum();
-    tracing::info!(
-        statement_count = results.len(),
-        total_rows = total_rows,
-        "Query executed"
-    );
-    Ok(results)
-}
-
-/// [`execute_query`], with the rows kept in the backend.
-///
-/// Same arguments, same semantics: the limit and offset, the tab's session,
-/// what a failing script reports. What differs is what comes back. Each
-/// statement yields a handle, its rows go to the result store, and the grid
-/// reads them a window at a time with [`result_window`]. The caller owns the
-/// results and frees them with [`result_release`]; on a failure that
-/// includes the ones in the error's `completedHandles`.
-#[tauri::command]
-// `sql` is skipped for the reason `execute_query` gives (#875).
 #[tracing::instrument(
     skip(state, sql),
     fields(
@@ -320,8 +260,17 @@ pub async fn run_query(
     connection_id: String,
     sql: String,
     database: Option<String>,
+    // u32: specta forbids exporting u64, and a LIMIT above 4.29e9 is
+    // meaningless. Widened back for the executor below.
     limit: Option<u32>,
+    // Rows to skip before the first one kept, so the grid can page through a
+    // result the row limit would otherwise cut off at page one (#391).
     offset: Option<u32>,
+    // The editor tab running this, so it lands on that tab's own session and
+    // what one run set up is there for the next (#731). Absent for everything
+    // that is not an editor tab (the schema tree, the designer), which keep
+    // taking whichever shared connection is free. Grid edits have their own
+    // command, `apply_grid_edits`, which lands them on the tab's session.
     session: Option<String>,
 ) -> Result<Vec<ResultHandle>, QueryError> {
     let executor = &state.query_executor;
@@ -374,7 +323,7 @@ pub const RESULT_WINDOW_MAX_CELL_BYTES: u32 = 64 * 1024;
 pub async fn result_window(
     state: State<'_, AppState>,
     result_id: String,
-    // u32, as `execute_query`'s limit is: specta forbids exporting u64, and
+    // u32, as `run_query`'s limit is: specta forbids exporting u64, and
     // a result of more than 4.29e9 rows does not fit the store's budget.
     offset: u32,
     count: u32,
@@ -642,7 +591,7 @@ pub async fn ping_connection(
 
 /// Plan a single statement.
 ///
-/// Separate from `execute_query` because `EXPLAIN ANALYZE` executes what it
+/// Separate from `run_query` because `EXPLAIN ANALYZE` executes what it
 /// measures: the decision to downgrade a write to a plain EXPLAIN has to sit
 /// behind the IPC boundary, not in the caller (#412).
 #[tauri::command]

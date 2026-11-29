@@ -1,6 +1,7 @@
 //! A run that writes its rows to the result store (#967) against a real
-//! server: what comes back through `window` is what `execute` returns for
-//! the same SQL, and no way of ending a run leaves a table behind.
+//! server: what comes back through `window` is what the server sent, the
+//! row limit and offset apply as they always have, and no way of ending a
+//! run leaves a table behind.
 //!
 //! ```text
 //! cargo test -p mas-core --test result_store_runs -- --ignored --test-threads=1
@@ -8,7 +9,7 @@
 use chrono::Utc;
 use mas_core::connection::ConnectionManager;
 use mas_core::error::Completed;
-use mas_core::models::{ConnectionProfile, QueryResult, ResultHandle, SqlValue, TruncationReason};
+use mas_core::models::{ConnectionProfile, ResultHandle, SqlValue, TruncationReason};
 use mas_core::query::{CancelScope, QueryExecutor, TransactionState};
 use mas_core::results::{ResultStore, WindowRequest};
 use mas_core::{CoreError, QueryError};
@@ -79,22 +80,12 @@ async fn bench() -> Bench {
 impl Bench {
     async fn setup(&self, statements: &[&str]) {
         for statement in statements {
-            self.executor
-                .execute(&self.id, statement, db(), None, None)
+            let handles = self
+                .run(statement, None, None)
                 .await
                 .unwrap_or_else(|e| panic!("setup failed: {statement}: {e}"));
+            self.release(&handles);
         }
-    }
-
-    async fn old(
-        &self,
-        sql: &str,
-        limit: Option<u64>,
-        offset: Option<u64>,
-    ) -> Result<Vec<QueryResult>, CoreError> {
-        self.executor
-            .execute(&self.id, sql, db(), limit, offset)
-            .await
     }
 
     async fn run(
@@ -172,59 +163,42 @@ impl Bench {
         self.store.release(&ids);
     }
 
-    /// Run `sql` both ways and require the same answer, statement by
-    /// statement. Returns the handles, already released.
-    async fn assert_same(
+    /// Run `sql` into the store and read every result back, checking that
+    /// there is a table for each result with rows and that releasing them
+    /// leaves none. Returns the handles, already released, and their rows.
+    async fn stored(
         &self,
         sql: &str,
         limit: Option<u64>,
         offset: Option<u64>,
-    ) -> Vec<ResultHandle> {
+    ) -> (Vec<ResultHandle>, Vec<Vec<Vec<SqlValue>>>) {
         let context = format!("{sql} (limit {limit:?}, offset {offset:?})");
-        let results = self.old(sql, limit, offset).await.expect("old path runs");
-        let handles = self.run(sql, limit, offset).await.expect("store path runs");
-        assert_eq!(handles.len(), results.len(), "statement count: {context}");
-
-        for (handle, result) in handles.iter().zip(&results) {
-            assert_eq!(handle.statement_index, result.statement_index, "{context}");
-            assert_eq!(handle.sql, result.sql, "{context}");
-            assert_eq!(handle.rows_affected, result.rows_affected, "{context}");
-            assert_eq!(handle.row_count, result.rows.len() as u64, "{context}");
-            assert_eq!(
-                handle.truncation_reason, result.truncation_reason,
-                "{context}"
-            );
-            assert_eq!(handle.warnings, result.warnings, "{context}");
-            assert_eq!(handle.transaction, result.transaction, "{context}");
-            let shape = |columns: &[mas_core::models::ColumnMeta]| -> Vec<(String, String)> {
-                columns
-                    .iter()
-                    .map(|c| (c.name.clone(), c.data_type.clone()))
-                    .collect()
-            };
-            assert_eq!(shape(&handle.columns), shape(&result.columns), "{context}");
-
-            let stored = self.rows(handle);
-            assert_eq!(stored.len(), result.rows.len(), "{context}");
-            for (index, (stored, returned)) in stored.iter().zip(&result.rows).enumerate() {
-                assert_eq!(stored, returned, "row {index}: {context}");
-                // The same variant too: `1` is not `true`.
-                for (a, b) in stored.iter().zip(returned) {
-                    assert_eq!(
-                        std::mem::discriminant(a),
-                        std::mem::discriminant(b),
-                        "row {index}: {a:?} vs {b:?}: {context}"
-                    );
-                }
+        let handles = self.run(sql, limit, offset).await.expect("runs");
+        let rows: Vec<Vec<Vec<SqlValue>>> = handles.iter().map(|h| self.rows(h)).collect();
+        for (handle, rows) in handles.iter().zip(&rows) {
+            assert_eq!(handle.row_count, rows.len() as u64, "{context}");
+            if handle.columns.is_empty() {
+                assert_eq!(handle.row_count, 0, "rows with no columns: {context}");
             }
         }
-
         let with_rows = handles.iter().filter(|h| h.row_count > 0).count() as u64;
         assert_eq!(self.tables(), with_rows, "a table per result with rows");
         self.release(&handles);
         assert_eq!(self.tables(), 0, "release frees them: {context}");
-        handles
+        (handles, rows)
     }
+}
+
+/// The rows `n, label` of `rs_seq` from `first` to `last`, as they come back.
+fn seq_rows(first: u64, last: u64) -> Vec<Vec<SqlValue>> {
+    (first..=last)
+        .map(|n| {
+            vec![
+                SqlValue::Int(i64::try_from(n).expect("fits")),
+                SqlValue::String(format!("row {n}")),
+            ]
+        })
+        .collect()
 }
 
 /// Ten thousand numbered rows, from a cross join of digits.
@@ -287,15 +261,20 @@ const TYPES_SETUP: &[&str] = &[
 
 #[tokio::test]
 #[ignore = "needs a live MySQL/MariaDB server: just test-integration"]
-async fn every_type_comes_back_through_a_window_as_execute_returns_it() {
+async fn every_type_comes_back_through_a_window_as_it_was_inserted() {
     let bench = bench().await;
     bench.setup(TYPES_SETUP).await;
 
-    let handles = bench
-        .assert_same("SELECT * FROM rs_types ORDER BY id", None, None)
+    let (handles, rows) = bench
+        .stored("SELECT * FROM rs_types ORDER BY id", None, None)
         .await;
     assert_eq!(handles[0].row_count, 4);
     assert_eq!(handles[0].columns.len(), 19);
+    assert!(
+        rows[0][2].iter().skip(1).all(|v| *v == SqlValue::Null),
+        "the row of NULLs: {:?}",
+        rows[0][2]
+    );
 
     // The values this is about, read back by cell and checked against what
     // was inserted rather than against the other path.
@@ -357,10 +336,11 @@ async fn every_type_comes_back_through_a_window_as_execute_returns_it() {
 
 #[tokio::test]
 #[ignore = "needs a live MySQL/MariaDB server: just test-integration"]
-async fn limit_and_offset_behave_as_they_do_when_results_are_returned() {
+async fn limit_and_offset_page_through_a_result() {
     let bench = bench().await;
     bench.setup(SEQ_SETUP).await;
     let sql = "SELECT n, label FROM rs_seq WHERE n <= 2500 ORDER BY n";
+    const TOTAL: u64 = 2500;
 
     for (limit, offset) in [
         (None, None),
@@ -381,21 +361,61 @@ async fn limit_and_offset_behave_as_they_do_when_results_are_returned() {
         (None, Some(2499)),
         (Some(0), None),
     ] {
-        bench.assert_same(sql, limit, offset).await;
+        let context = format!("limit {limit:?}, offset {offset:?}");
+        let (handles, rows) = bench.stored(sql, limit, offset).await;
+        assert_eq!(handles.len(), 1, "{context}");
+        let skip = offset.unwrap_or(0).min(TOTAL);
+        let available = TOTAL - skip;
+        let kept = limit.map_or(available, |l| l.min(available));
+        assert_eq!(rows[0], seq_rows(skip + 1, skip + kept), "{context}");
+        let withheld = kept < available;
+        assert_eq!(
+            handles[0].truncation_reason,
+            withheld.then_some(TruncationReason::RowLimit),
+            "{context}"
+        );
+        assert_eq!(handles[0].rows_affected, kept, "{context}");
+        let names: Vec<&str> = handles[0].columns.iter().map(|c| c.name.as_str()).collect();
+        // Columns come from the first row kept, or from one skipped to reach
+        // the offset; a page that saw neither has none.
+        let expected: &[&str] = if kept > 0 || skip > 0 {
+            &["n", "label"]
+        } else {
+            &[]
+        };
+        assert_eq!(names, expected, "{context}");
     }
 
     // Statements a LIMIT clause could not be appended to, and each
     // statement of a script paged from its own start.
-    bench
-        .assert_same("SHOW COLUMNS FROM rs_seq", Some(1), Some(1))
+    let (handles, rows) = bench
+        .stored("SHOW COLUMNS FROM rs_seq", Some(1), Some(1))
         .await;
-    let handles = bench
-        .assert_same(
+    assert_eq!(rows[0].len(), 1);
+    assert_eq!(rows[0][0][0], SqlValue::String("label".to_string()));
+    assert_eq!(
+        handles[0].truncation_reason, None,
+        "two columns, one skipped, one kept: nothing withheld"
+    );
+    let (handles, rows) = bench
+        .stored(
             "SELECT n FROM rs_seq ORDER BY n; SELECT n FROM rs_seq ORDER BY n DESC",
             Some(3),
             Some(2),
         )
         .await;
+    let ints =
+        |rows: &[Vec<SqlValue>]| -> Vec<SqlValue> { rows.iter().map(|r| r[0].clone()).collect() };
+    assert_eq!(
+        ints(&rows[0]),
+        [3, 4, 5].map(SqlValue::Int).to_vec(),
+        "the first page of the first statement"
+    );
+    assert_eq!(
+        ints(&rows[1]),
+        [9998, 9997, 9996].map(SqlValue::Int).to_vec(),
+        "the second statement paged from its own start"
+    );
     assert_eq!(handles[0].row_count, 3);
     assert_eq!(
         handles[1].truncation_reason,
@@ -417,7 +437,18 @@ async fn a_script_yields_a_handle_per_statement_and_a_table_per_result_with_rows
         SELECT * FROM rs_script WHERE id > 100;
         SELECT v, COUNT(*) AS c FROM rs_script GROUP BY v ORDER BY v;
         DROP TABLE rs_script";
-    let handles = bench.assert_same(script, None, None).await;
+    let (handles, rows) = bench.stored(script, None, None).await;
+    let text = |value: &str| SqlValue::String(value.to_string());
+    assert_eq!(
+        rows[3],
+        vec![
+            vec![SqlValue::Int(1), text("a")],
+            vec![SqlValue::Int(2), text("b")],
+            vec![SqlValue::Int(3), text("c")],
+        ]
+    );
+    // COUNT(*) is a BIGINT, which the executor keeps as text.
+    assert_eq!(rendered(&rows[6]), [["a", "1"], ["z", "2"]]);
 
     let summary: Vec<(usize, u64, u64, usize)> = handles
         .iter()
@@ -438,8 +469,8 @@ async fn a_script_yields_a_handle_per_statement_and_a_table_per_result_with_rows
             (2, 0, 3, 0),
             (3, 3, 3, 2),
             (4, 0, 2, 0),
-            // A result set with no rows: nothing stored, and (as on the
-            // other path) no columns, which are read from the first row.
+            // A result set with no rows: nothing stored, and no columns,
+            // which are read from the first row.
             (5, 0, 0, 0),
             (6, 2, 2, 2),
             (7, 0, 0, 0),
@@ -457,14 +488,16 @@ async fn a_script_yields_a_handle_per_statement_and_a_table_per_result_with_rows
             "CREATE PROCEDURE rs_two_sets() BEGIN SELECT n FROM rs_seq WHERE n <= 3 ORDER BY n; SELECT label FROM rs_seq WHERE n <= 2 ORDER BY n; END",
         ])
         .await;
-    let handles = bench
-        .assert_same("CALL rs_two_sets(); SELECT 'after' AS marker", None, None)
+    let (handles, rows) = bench
+        .stored("CALL rs_two_sets(); SELECT 'after' AS marker", None, None)
         .await;
     assert_eq!(handles.len(), 3);
     assert_eq!(
         handles.iter().map(|h| h.row_count).collect::<Vec<_>>(),
         vec![3, 2, 1]
     );
+    assert_eq!(rows[1], vec![vec![text("row 1")], vec![text("row 2")]]);
+    assert_eq!(rows[2], vec![vec![text("after")]]);
     bench.setup(&["DROP PROCEDURE rs_two_sets"]).await;
 }
 
@@ -531,14 +564,6 @@ async fn a_failing_third_statement_returns_two_handles_and_leaves_no_third_table
     assert_eq!(reported.statement_index, Some(2));
     assert_eq!(handles.len(), 2);
     assert_eq!(bench.tables(), 2, "the partly written third is gone");
-
-    // The same failure on the path that returns results says the same.
-    let old = bench.old(late, None, None).await.expect_err("fails");
-    let old = QueryError::from_core(&old);
-    assert_eq!(old.statement_index, reported.statement_index);
-    assert_eq!(old.code, reported.code);
-    assert_eq!(old.completed_results.map(|r| r.len()), Some(2));
-    assert!(old.completed_handles.is_none());
 
     bench.release(&handles);
     assert_eq!(bench.tables(), 0);
@@ -660,7 +685,9 @@ async fn cancel_mid_fetch_leaves_no_table() {
     assert_eq!(bench.tables(), 0);
 
     // The connection is still good, and so is the store.
-    bench.assert_same("SELECT 1 AS one", None, None).await;
+    let (_, rows) = bench.stored("SELECT 1 AS one", None, None).await;
+    // BIGINT on MySQL, INT on MariaDB: compared as text.
+    assert_eq!(rendered(&rows[0]), [["1"]]);
 }
 
 #[tokio::test]
@@ -738,12 +765,14 @@ async fn a_timeout_mid_fetch_leaves_no_table_and_keeps_what_completed() {
     bench.release(&handles);
 
     // The connection came back to the pool (#658).
-    bench.assert_same("SELECT 1 AS one", None, None).await;
+    let (_, rows) = bench.stored("SELECT 1 AS one", None, None).await;
+    // BIGINT on MySQL, INT on MariaDB: compared as text.
+    assert_eq!(rendered(&rows[0]), [["1"]]);
 }
 
 #[tokio::test]
 #[ignore = "needs a live MySQL/MariaDB server: just test-integration"]
-async fn a_run_on_a_session_behaves_as_execute_in_session_does() {
+async fn a_run_on_a_session_keeps_the_session_between_runs() {
     let bench = bench().await;
     bench.setup(SEQ_SETUP).await;
     bench
@@ -827,4 +856,12 @@ async fn a_read_only_connection_refuses_a_write_before_anything_is_stored() {
     assert!(matches!(err, CoreError::ReadOnly(_)), "got {err:?}");
     assert_eq!(bench.tables(), 0);
     assert!(bench.run("", None, None).await.expect("empty").is_empty());
+}
+
+/// Every cell of some rows as text, for values whose type differs between
+/// servers.
+fn rendered(rows: &[Vec<SqlValue>]) -> Vec<Vec<String>> {
+    rows.iter()
+        .map(|row| row.iter().map(ToString::to_string).collect())
+        .collect()
 }

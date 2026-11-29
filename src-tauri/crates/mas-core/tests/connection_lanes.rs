@@ -1,4 +1,6 @@
+mod common;
 use chrono::Utc;
+use common::Collect;
 use mas_core::connection::manager::{AGENT_SESSION_MAX, INTERACTIVE_LANE_MAX};
 use mas_core::connection::{ConnectionManager, Route};
 use mas_core::error::CoreError;
@@ -98,7 +100,7 @@ async fn a_busy_agent_and_a_running_job_leave_the_interactive_lane_alone() {
 
     let started = Instant::now();
     let results = executor
-        .execute(&id, "SELECT 1", None, None, None)
+        .collect(&id, "SELECT 1", None, None, None)
         .await
         .expect("the interactive lane still has its connections");
     assert_eq!(results.len(), 1);
@@ -123,7 +125,7 @@ async fn running_agent_queries_do_not_take_the_editors_connections() {
         let id = id.clone();
         agent_queries.push(tokio::spawn(async move {
             executor
-                .execute_in(agent("a"), &id, "SELECT SLEEP(3)", None, None, None)
+                .collect_in(agent("a"), &id, "SELECT SLEEP(3)", None, None, None)
                 .await
         }));
     }
@@ -132,7 +134,7 @@ async fn running_agent_queries_do_not_take_the_editors_connections() {
 
     let started = Instant::now();
     executor
-        .execute(&id, "SELECT 1", None, None, None)
+        .collect(&id, "SELECT 1", None, None, None)
         .await
         .expect("the editor runs while the agent is busy");
     assert!(
@@ -167,7 +169,7 @@ async fn two_agent_sessions_do_not_share_connections() {
     let _busy = fill(&manager, &id, &agent("a"), AGENT_SESSION_MAX).await;
     let started = Instant::now();
     executor
-        .execute_in(agent("b"), &id, "SELECT 1", None, None, None)
+        .collect_in(agent("b"), &id, "SELECT 1", None, None, None)
         .await
         .expect("the second agent is not held up by the first");
     assert!(started.elapsed() < Duration::from_secs(1));
@@ -181,7 +183,7 @@ async fn a_full_agent_session_is_reported_as_the_agents() {
     let _agent = fill(&manager, &id, &agent("a"), AGENT_SESSION_MAX).await;
 
     let err = executor
-        .execute_in(agent("a"), &id, "SELECT 1", None, None, None)
+        .collect_in(agent("a"), &id, "SELECT 1", None, None, None)
         .await
         .expect_err("a full session cannot take another query");
     let message = err.to_string();
@@ -204,7 +206,7 @@ async fn agent_sessions_cost_nothing_until_used_and_close_when_they_end() {
 
     let executor = QueryExecutor::new(manager.clone());
     executor
-        .execute_in(agent("a"), &id, "SELECT 1", None, None, None)
+        .collect_in(agent("a"), &id, "SELECT 1", None, None, None)
         .await
         .unwrap();
     assert_eq!(manager.agent_session_count(&id), 1);
@@ -292,7 +294,7 @@ async fn cancel_still_stops_what_the_agent_is_running() {
         let id = id.clone();
         tokio::spawn(async move {
             executor
-                .execute_in(agent("a"), &id, "SELECT SLEEP(20)", None, None, None)
+                .collect_in(agent("a"), &id, "SELECT SLEEP(20)", None, None, None)
                 .await
         })
     };
@@ -322,7 +324,7 @@ async fn an_agent_cancel_stops_only_that_agents_statements() {
         let id = id.clone();
         tokio::spawn(async move {
             executor
-                .execute_in(route, &id, "SELECT SLEEP(20)", None, None, None)
+                .collect_in(route, &id, "SELECT SLEEP(20)", None, None, None)
                 .await
         })
     };
@@ -415,7 +417,7 @@ async fn an_agent_cancel_reaches_its_staged_write() {
     ];
     for table in &tables {
         executor
-            .execute(
+            .collect(
                 &id,
                 &format!("CREATE TABLE `{table}` (id INT); INSERT INTO `{table}` VALUES (1)"),
                 Some("test_db".to_string()),
@@ -464,7 +466,7 @@ async fn an_agent_cancel_reaches_its_staged_write() {
 
     for table in &tables {
         executor
-            .execute(
+            .collect(
                 &id,
                 &format!("DROP TABLE `{table}`"),
                 Some("test_db".to_string()),
@@ -535,7 +537,7 @@ async fn a_full_interactive_lane_counts_only_its_own_queries() {
         let id = id.clone();
         tokio::spawn(async move {
             executor
-                .execute_in(agent("a"), &id, "SELECT SLEEP(6)", None, None, None)
+                .collect_in(agent("a"), &id, "SELECT SLEEP(6)", None, None, None)
                 .await
         })
     };
@@ -545,7 +547,7 @@ async fn a_full_interactive_lane_counts_only_its_own_queries() {
         let id = id.clone();
         interactive.push(tokio::spawn(async move {
             executor
-                .execute(&id, "SELECT SLEEP(6)", None, None, None)
+                .collect(&id, "SELECT SLEEP(6)", None, None, None)
                 .await
         }));
     }
@@ -553,7 +555,7 @@ async fn a_full_interactive_lane_counts_only_its_own_queries() {
     tokio::time::sleep(Duration::from_millis(700)).await;
 
     let message = executor
-        .execute(&id, "SELECT 1", None, None, None)
+        .collect(&id, "SELECT 1", None, None, None)
         .await
         .expect_err("every interactive connection is busy")
         .to_string();

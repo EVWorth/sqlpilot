@@ -39,7 +39,7 @@ pub use filter::{
 pub use wire::WireValue;
 
 use crate::error::CoreError;
-use crate::models::query::{ColumnMeta, SqlValue};
+use crate::models::query::{ColumnMeta, QueryResult, ResultHandle, SqlValue};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::Connection;
@@ -65,6 +65,9 @@ const CACHE_KIB: i64 = 64 * 1024;
 /// `i64::MAX`) are far shorter than this, so they always arrive whole even
 /// when the caller's cell limit is tiny.
 const MIN_FETCH_BYTES: u32 = 64;
+
+/// Rows [`ResultStore::query_result`] reads per window.
+pub const WHOLE_READ_ROWS: u32 = 1_000;
 
 /// The most row ids one [`ResultStore::row_ids`] call returns, whatever it
 /// asks for. An id is a small number, so this is far above a window's cap.
@@ -931,6 +934,56 @@ impl ResultStore {
                 return Ok(out);
             }
         }
+    }
+
+    /// A stored result read back whole, as one [`QueryResult`], for a caller
+    /// that hands a bounded result on in one piece: the MCP tools, whose row
+    /// cap was applied when the statement ran.
+    ///
+    /// The rows are read through [`window`](Self::window) in arrival order,
+    /// [`WHOLE_READ_ROWS`] at a time, with every value complete. A handle
+    /// with no rows in the store (a statement that reported a count, or a
+    /// result set with none) reads as no rows without asking the store.
+    /// The result stays in the store; releasing it is still the caller's.
+    #[tracing::instrument(skip_all, fields(result_id = %handle.result_id, rows = handle.row_count))]
+    pub fn query_result(&self, handle: &ResultHandle) -> Result<QueryResult, CoreError> {
+        let mut rows: Vec<Vec<SqlValue>> = Vec::new();
+        while (rows.len() as u64) < handle.row_count {
+            let window = self.window(
+                &handle.result_id,
+                &WindowRequest {
+                    offset: rows.len() as u64,
+                    count: WHOLE_READ_ROWS,
+                    sort: Vec::new(),
+                    filters: Vec::new(),
+                    max_cell_bytes: u32::MAX,
+                },
+            )?;
+            if window.rows.is_empty() {
+                break;
+            }
+            rows.extend(
+                window
+                    .rows
+                    .into_iter()
+                    .map(|row| row.into_iter().map(|cell| cell.value).collect()),
+            );
+        }
+        let truncated = handle.truncation_reason.is_some();
+        Ok(QueryResult {
+            query_id: handle.result_id.clone(),
+            statement_index: handle.statement_index,
+            sql: handle.sql.clone(),
+            columns: handle.columns.clone(),
+            rows_affected: handle.rows_affected,
+            execution_time_ms: handle.execution_time_ms,
+            warnings: handle.warnings.clone(),
+            rows_truncated: truncated,
+            truncation_reason: handle.truncation_reason,
+            total_rows_available: truncated.then_some(rows.len() as u64),
+            transaction: handle.transaction,
+            rows,
+        })
     }
 
     /// Read one whole cell, however long. `row_id` is the row's identity as

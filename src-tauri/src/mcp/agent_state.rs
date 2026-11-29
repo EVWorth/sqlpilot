@@ -77,6 +77,7 @@ impl AgentState {
             // running. Each agent session gets its own database connections
             // from the workspace (#731).
             app.query_executor.clone(),
+            app.result_store.clone(),
             self.state.clone(),
         ));
 

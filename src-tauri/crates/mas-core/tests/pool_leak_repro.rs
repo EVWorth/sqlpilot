@@ -12,6 +12,8 @@
 //!
 //! `just db-up` first; ignored by default like the other live tests.
 
+mod common;
+use common::Collect;
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -71,7 +73,7 @@ async fn ordinary_use_gives_its_connections_back() {
         let _ = inspector.get_databases(&info.id).await;
         let _ = inspector.get_tables(&info.id, "test_db").await;
         let _ = executor
-            .execute(
+            .collect(
                 &info.id,
                 "SELECT 1",
                 Some("test_db".to_string()),

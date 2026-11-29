@@ -36,10 +36,6 @@ pub(crate) trait RowSink: Send {
     /// What a finished statement is reported as.
     type Output: Send;
 
-    /// Whether the rows pushed stay in memory until the run returns, which
-    /// is what the free-memory guard exists to bound.
-    const HOLDS_ROWS_IN_MEMORY: bool;
-
     /// Rows of the current result set taken so far. What the row limit is
     /// compared against.
     fn kept(&self) -> u64;
@@ -49,8 +45,8 @@ pub(crate) trait RowSink: Send {
 
     /// Close the current result set.
     ///
-    /// `truncation` is what the loop saw (the row limit, the memory guard);
-    /// a sink with a limit of its own may report that instead. `shape` is
+    /// `truncation` is what the loop saw (the row limit); a sink with a
+    /// limit of its own may report that instead. `shape` is
     /// the columns of a skipped row, for a result set none of whose rows
     /// were kept.
     fn finish_rows(
@@ -76,8 +72,9 @@ pub(crate) trait RowSink: Send {
 
 /// Keeps every row and returns each result whole.
 ///
-/// The rows are held as the driver delivered them and decoded when the
-/// result set closes, as the executor always has.
+/// Only for EXPLAIN, whose plan is a handful of rows; see
+/// `QueryExecutor::execute_routed`. The rows are held as the driver
+/// delivered them and decoded when the result set closes.
 pub(crate) struct CollectSink {
     rows: Vec<MySqlRow>,
 }
@@ -90,8 +87,6 @@ impl CollectSink {
 
 impl RowSink for CollectSink {
     type Output = QueryResult;
-
-    const HOLDS_ROWS_IN_MEMORY: bool = true;
 
     fn kept(&self) -> u64 {
         self.rows.len() as u64
@@ -279,8 +274,6 @@ impl StoreSink {
 
 impl RowSink for StoreSink {
     type Output = ResultHandle;
-
-    const HOLDS_ROWS_IN_MEMORY: bool = false;
 
     fn kept(&self) -> u64 {
         self.accepted
