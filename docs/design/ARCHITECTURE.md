@@ -203,7 +203,7 @@ implemented. Export is bounded by the result the grid holds; it does not
 stream from the server.
 
 Import is split by format. A CSV is parsed in the renderer
-(`src/lib/csv-parser.ts`) and inserted in batches through `execute_query`. A
+(`src/lib/csv-parser.ts`) and inserted in batches through `run_query`. A
 SQL file goes to `restore_database` (§5.11), which streams it in Rust on one
 connection. There is no import column-mapping engine or dry-run mode.
 
@@ -259,19 +259,19 @@ Monaco editor ── Ctrl/Cmd+Enter
 resultStore.executeQuery()          loading state, production guard (§6.4)
       │
       ▼
-api.executeQuery → commands.executeQuery → invoke("execute_query",
+api.runQuery → commands.runQuery → invoke("run_query",
       │            { connectionId, sql, database, limit, offset, session })
       ▼
 QueryExecutor (mas-core)            tab's own session, raw_sql().fetch_many()
       │
       ▼
-MySQL / MariaDB                     rows streamed, kept up to the limit
+MySQL / MariaDB → result store      rows streamed into SQLite, up to the limit
       │
       ▼
-Vec<QueryResult> over IPC           ≤ limit rows each, rows_truncated flag
+Vec<ResultHandle> over IPC          columns and row count, no rows
       │
       ▼
-resultStore → ResultsGrid           TanStack Table + Virtual, visible rows only
+resultStore → ResultsGrid           reads windows of rows (result_window)
       │
       ▼
 history_add                         recorded with origin "editor"
@@ -281,25 +281,24 @@ history_add                         recorded with origin "editor"
 
 ```
 Frontend                         Rust backend                    MySQL
-   │ execute_query(limit, offset)    │                             │
+   │ run_query(limit, offset)        │                             │
    │────────────────────────────────►│ raw_sql().fetch_many()      │
    │                                 │────────────────────────────►│
    │                                 │◄── rows, one at a time ─────│
    │                                 │  skip while offset not met  │
-   │                                 │  keep until limit reached   │
+   │                                 │  store until limit reached  │
    │                                 │  then drain and discard     │
-   │◄── QueryResult (≤ limit rows) ──│                             │
-   │    rows_truncated: true         │                             │
+   │◄── ResultHandle (row count) ────│                             │
+   │ result_window(offset, count)    │                             │
+   │────────────────────────────────►│ read from the result store  │
+   │◄── the rows on screen ──────────│                             │
 ```
 
-The read is streamed; the reply is not. What crosses IPC is bounded by the row
-limit, so the renderer never receives more than it asked for. "Next page"
+Every query result lives in the backend's result store, a scratch SQLite
+database ([RESULT_STORE.md](RESULT_STORE.md)). The grid reads the window of
+rows it shows; code that needs the values reads them back and frees them
+(`src/lib/stored-rows.ts`). The row limit still bounds a run, and "Next page"
 re-runs the statement with an offset.
-
-This is being replaced: [RESULT_STORE.md](RESULT_STORE.md) describes results
-held in the backend with the grid reading windows of rows, and the commands
-for it exist (§5.2). The paragraph below records why the earlier answer was a
-bounded page.
 
 **Why not stream rows into the grid.** An `execute_query_stream` with
 per-batch events was specified early and never built. The case it was for, a
@@ -309,7 +308,7 @@ DBeaver, TablePlus and Sequel Ace also fetch a bounded page. Streaming earns
 its keep where rows never need to be in memory at once, which is why backup,
 restore and SQL import stream.
 
-**Why `execute_query` takes no parameters.** The SQL is the user's own text;
+**Why `run_query` takes no parameters.** The SQL is the user's own text;
 there is no app-supplied value to bind. Where values are the app's, they are
 bound (`sqlx::query().bind()` in the schema inspector and admin crate).
 Identifiers cannot be bound and go through `quote_ident`. Statements composed
@@ -405,7 +404,6 @@ fn keyring_available() -> bool;
 ### 5.2 Query Commands
 
 ```rust
-async fn execute_query(connection_id: String, sql: String, database: Option<String>, limit: Option<u32>, offset: Option<u32>, session: Option<String>) -> Result<Vec<QueryResult>, QueryError>;
 async fn explain_query(connection_id: String, sql: String, database: Option<String>, analyze: bool, format: Option<ExplainFormat>, session: Option<String>) -> Result<ExplainResponse, String>;
 async fn cancel_query(connection_id: String, session: Option<String>) -> Result<(), String>;
 async fn close_session(connection_id: String, session: String) -> Result<(), String>;
@@ -427,12 +425,12 @@ async fn result_rows(result_id: String, row_ids: Vec<u32>) -> Result<Vec<Vec<Wir
 - `explain_query` decides itself whether ANALYZE is safe to run (#412), and
   returns a `format_fallback` when the server lacks the requested format
   (#424).
-- `run_query` is `execute_query` with the rows kept in the backend's result
-  store: it returns handles, and `result_window`, `result_cell` and
-  `result_release` read and free them. `result_row_ids`,
-  `result_row_position` and `result_order` answer where rows are in a sorted
-  and filtered view, and `result_rows` returns whole rows by id. The results
-  grid does not use them yet; see [RESULT_STORE.md](RESULT_STORE.md).
+- `run_query` runs SQL and keeps the rows in the backend's result store: it
+  returns handles, and `result_window`, `result_cell` and `result_release`
+  read and free them. `result_row_ids`, `result_row_position` and
+  `result_order` answer where rows are in a sorted and filtered view, and
+  `result_rows` returns whole rows by id. It is the only way the app runs a
+  statement and reads rows back; see [RESULT_STORE.md](RESULT_STORE.md).
 - `kill_query` ends another connection's statement from the process list;
   `get_own_thread_ids` lets the list refuse to kill the app's own sessions.
 
@@ -514,7 +512,6 @@ the MySQL ones.
 async fn sqlite_open(path: String) -> Result<String, String>;
 async fn sqlite_close(connection_id: String) -> Result<(), String>;
 async fn sqlite_list() -> Result<Vec<String>, String>;
-async fn sqlite_execute(connection_id: String, sql: String, limit: Option<u32>, offset: Option<u32>) -> Result<Vec<SqliteQueryResult>, QueryError>;
 async fn sqlite_run_query(connection_id: String, sql: String, limit: Option<u32>, offset: Option<u32>) -> Result<Vec<ResultHandle>, QueryError>;
 async fn sqlite_get_tables(connection_id: String) -> Result<Vec<SqliteTableInfo>, String>;
 async fn sqlite_get_columns(connection_id: String, table: String) -> Result<Vec<SqliteColumnInfo>, String>;
@@ -524,7 +521,7 @@ async fn sqlite_get_foreign_keys(connection_id: String, table: String) -> Result
 ```
 
 `sqlite_open` checks the file header first, so a typo does not create an
-empty database. `sqlite_execute` fails with the same `QueryError` as MySQL,
+empty database. `sqlite_run_query` fails with the same `QueryError` as MySQL,
 carrying SQLite's extended result code (#324).
 
 ### 5.8 Platform Commands
@@ -764,12 +761,12 @@ OS credential store (keyring-core, one native store per platform)
 
 - **`CoreError`** ([`mas-core/src/error.rs`](../../src-tauri/crates/mas-core/src/error.rs))
   is the backend's error enum (connection, query, schema, auth, SSL, storage,
-  not found, timeout, cancelled, read-only, pool exhausted, out of memory,
+  not found, timeout, cancelled, read-only, pool exhausted,
   plus wrapped sqlx, rusqlite, serde and anyhow errors). It serializes as its
   message string.
 - Most commands return `Result<T, String>` via `.map_err(|e| e.to_string())`.
 - **`QueryError`** is returned where the frontend has to act on the failure
-  (`execute_query`, `apply_grid_edits`, `sqlite_execute`): `message`, driver
+  (`run_query`, `apply_grid_edits`, `sqlite_run_query`): `message`, driver
   `code` (MySQL error number or SQLite extended code), `sqlState`, and the
   `statementIndex` that failed (#324, #329). It serializes camelCase.
 

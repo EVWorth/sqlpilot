@@ -1,10 +1,10 @@
 use crate::connection::{ConnectionManager, Route};
 use crate::error::{Completed, CoreError};
-use crate::models::{ColumnMeta, QueryResult, ResultHandle, SqlValue, TruncationReason};
+use crate::models::{ColumnMeta, ResultHandle, SqlValue, TruncationReason};
 use crate::query::grid_edits::{transaction_state, TransactionState};
 use crate::query::in_flight::{InFlightMap, InFlightTicket, InFlightTracker};
 use crate::query::redact::{redact_credentials, redacted_preview, LOG_PREVIEW_CHARS};
-use crate::query::sink::{CollectSink, RowSink, StatementInfo, StoreSink};
+use crate::query::sink::{RowSink, StatementInfo, StoreSink};
 use crate::results::ResultStore;
 use dashmap::DashMap;
 use futures::StreamExt;
@@ -27,36 +27,13 @@ pub struct QueryExecutor {
     /// And by connection as well as thread id because a thread id is unique
     /// only within one server (#901).
     in_flight: InFlightMap,
-    /// How little free RAM stops a fetch, in MB.
-    ///
-    /// A field rather than a literal inside MemoryGuard because the block that
-    /// turns a tripped guard into a partial, memory-truncated result was the
-    /// only path through this file no test could reach: provoking the real
-    /// floor means starving the machine of RAM (#540).
-    memory_floor_mb: u64,
 }
-
-/// The free-RAM floor a fetch stops at. Below this, holding more rows risks
-/// taking the process down with the answer still unwritten.
-pub const DEFAULT_MEMORY_FLOOR_MB: u64 = 512;
 
 impl QueryExecutor {
     pub fn new(connection_manager: Arc<ConnectionManager>) -> Self {
-        Self::with_memory_floor_mb(connection_manager, DEFAULT_MEMORY_FLOOR_MB)
-    }
-
-    /// An executor that stops fetching at a chosen free-RAM floor.
-    ///
-    /// Exists so the memory-truncation path can be exercised — set the floor
-    /// above the machine's free memory and the guard trips on its first check.
-    pub fn with_memory_floor_mb(
-        connection_manager: Arc<ConnectionManager>,
-        memory_floor_mb: u64,
-    ) -> Self {
         Self {
             connection_manager,
             in_flight: Arc::new(DashMap::new()),
-            memory_floor_mb,
         }
     }
 
@@ -101,116 +78,19 @@ impl QueryExecutor {
         }
     }
 
-    // `sql` is never recorded as an argument: it can carry a password (#875).
-    // The routed span below logs a redacted preview.
-    #[tracing::instrument(skip(self, sql), fields(connection_id = %connection_id, statement_count))]
-    pub async fn execute(
-        &self,
-        connection_id: &str,
-        sql: &str,
-        database: Option<String>,
-        limit: Option<u64>,
-        offset: Option<u64>,
-    ) -> Result<Vec<QueryResult>, CoreError> {
-        self.execute_owned(
-            connection_id.to_string(),
-            sql.to_string(),
-            database,
-            limit,
-            offset,
-        )
-        .await
-    }
-
-    #[tracing::instrument(skip(self, sql), fields(connection_id = %connection_id, statement_count))]
-    pub async fn execute_owned(
-        &self,
-        connection_id: String,
-        sql: String,
-        database: Option<String>,
-        limit: Option<u64>,
-        // Rows to discard from the start of each result set, for paging.
-        offset: Option<u64>,
-    ) -> Result<Vec<QueryResult>, CoreError> {
-        self.execute_routed(
-            Route::Interactive,
-            connection_id,
-            sql,
-            database,
-            limit,
-            offset,
-        )
-        .await
-    }
-
-    /// [`execute`](Self::execute), drawing its connection from `route`.
-    ///
-    /// An agent runs its statements here on [`Route::Agent`], its own
-    /// connections, so however much it runs it cannot take the editor's or
-    /// another agent's (#731). It stays on this executor rather than getting
-    /// its own so that its statements share the one set of timeouts and stay
-    /// within reach of [`CancelScope::All`]. The user's Cancel in the editor
-    /// does not reach them: it is scoped to the tab's session or to the shared
-    /// pool, never to an agent's connections. The agent panel's Stop does,
-    /// through [`CancelScope::Agent`].
-    pub async fn execute_in(
-        &self,
-        route: Route,
-        connection_id: &str,
-        sql: &str,
-        database: Option<String>,
-        limit: Option<u64>,
-        offset: Option<u64>,
-    ) -> Result<Vec<QueryResult>, CoreError> {
-        self.execute_routed(
-            route,
-            connection_id.to_string(),
-            sql.to_string(),
-            database,
-            limit,
-            offset,
-        )
-        .await
-    }
-
-    /// [`execute`](Self::execute), on an editor tab's own session.
-    ///
-    /// Every statement the tab runs lands on the same server session, so what
-    /// one run sets up — `SET @var`, a temporary table, an open transaction —
-    /// is still there for the next (#731). The session opens on the tab's
-    /// first statement and lasts until [`ConnectionManager::close_session`].
-    pub async fn execute_in_session(
-        &self,
-        session: &str,
-        connection_id: String,
-        sql: String,
-        database: Option<String>,
-        limit: Option<u64>,
-        offset: Option<u64>,
-    ) -> Result<Vec<QueryResult>, CoreError> {
-        self.execute_routed(
-            Route::Session(session.to_string()),
-            connection_id,
-            sql,
-            database,
-            limit,
-            offset,
-        )
-        .await
-    }
-
-    /// [`execute_owned`](Self::execute_owned), with the rows written to
-    /// `store` instead of returned.
+    /// Run `sql` on the shared pool, with the rows written to `store`.
     ///
     /// Each statement yields a [`ResultHandle`]; the rows are read back
-    /// through [`ResultStore::window`]. Everything else about the run is the
-    /// same, because it is the same loop: the limit and offset, the timeout,
-    /// cancelling, and what a script does when a statement fails. The
-    /// executor holds at most one batch of a result's rows at a time.
+    /// through [`ResultStore::window`]. `limit` caps the rows kept of each
+    /// result set and `offset` skips rows before the first one kept, for
+    /// paging. The executor holds at most one batch of a result's rows at a
+    /// time.
     ///
     /// The caller owns the returned results and releases them with
     /// [`ResultStore::release`]. That includes the handles a failed run
     /// carries in its error ([`Completed::Handles`]).
+    // `sql` is never recorded as an argument: it can carry a password (#875).
+    // The routed span below logs a redacted preview.
     #[tracing::instrument(skip(self, sql, store), fields(connection_id = %connection_id, statement_count))]
     pub async fn run_owned(
         &self,
@@ -233,8 +113,45 @@ impl QueryExecutor {
         .await
     }
 
-    /// [`run_owned`](Self::run_owned), on an editor tab's own session, as
-    /// [`execute_in_session`](Self::execute_in_session) is to `execute_owned`.
+    /// [`run_owned`](Self::run_owned), drawing its connection from `route`.
+    ///
+    /// An agent runs its statements here on [`Route::Agent`], its own
+    /// connections, so however much it runs it cannot take the editor's or
+    /// another agent's (#731). It stays on this executor rather than getting
+    /// its own so that its statements share the one set of timeouts and stay
+    /// within reach of [`CancelScope::All`]. The user's Cancel in the editor
+    /// does not reach them: it is scoped to the tab's session or to the shared
+    /// pool, never to an agent's connections. The agent panel's Stop does,
+    /// through [`CancelScope::Agent`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn run_in(
+        &self,
+        route: Route,
+        connection_id: &str,
+        sql: &str,
+        database: Option<String>,
+        limit: Option<u64>,
+        offset: Option<u64>,
+        store: &Arc<ResultStore>,
+    ) -> Result<Vec<ResultHandle>, CoreError> {
+        self.run_routed(
+            route,
+            connection_id.to_string(),
+            sql.to_string(),
+            database,
+            limit,
+            offset,
+            StoreSink::new(Arc::clone(store)),
+        )
+        .await
+    }
+
+    /// [`run_owned`](Self::run_owned), on an editor tab's own session.
+    ///
+    /// Every statement the tab runs lands on the same server session, so what
+    /// one run sets up — `SET @var`, a temporary table, an open transaction —
+    /// is still there for the next (#731). The session opens on the tab's
+    /// first statement and lasts until [`ConnectionManager::close_session`].
     #[allow(clippy::too_many_arguments)]
     pub async fn run_in_session(
         &self,
@@ -258,34 +175,10 @@ impl QueryExecutor {
         .await
     }
 
-    /// Run `sql` and return each statement's result whole.
-    pub(crate) async fn execute_routed(
-        &self,
-        route: Route,
-        connection_id: String,
-        sql: String,
-        database: Option<String>,
-        limit: Option<u64>,
-        offset: Option<u64>,
-    ) -> Result<Vec<QueryResult>, CoreError> {
-        self.run_routed(
-            route,
-            connection_id,
-            sql,
-            database,
-            limit,
-            offset,
-            CollectSink::new(),
-        )
-        .await
-    }
-
     /// Run `sql` on `route`, handing the rows of each result set to `sink`.
     ///
-    /// The one loop behind every way of running a statement. What differs
-    /// between returning results whole and writing them to the result store
-    /// is only what `sink` does with a row and what it gives back for a
-    /// finished statement.
+    /// The one loop behind every way of running a statement, EXPLAIN
+    /// included. Every result goes to the result store through `sink`.
     #[allow(clippy::too_many_arguments)]
     #[tracing::instrument(
         skip(self, sql, sink),
@@ -361,11 +254,6 @@ impl QueryExecutor {
                 )));
             }
         }
-
-        // Memory guard: detect OOM before the OS kills us. Only consulted for
-        // a sink that holds its rows in memory; the result store is bounded
-        // by its own budget.
-        let mut mem_guard = MemoryGuard::new(self.memory_floor_mb);
 
         tracing::Span::current().record("statement_count", statements.len());
         tracing::trace!(sql = %redact_credentials(&sql).sql, "Full SQL input");
@@ -556,18 +444,6 @@ impl QueryExecutor {
                             limit_reached = true;
                             continue;
                         }
-                        // Check memory every 1000 rows to prevent OOM
-                        if S::HOLDS_ROWS_IN_MEMORY
-                            && kept != 0
-                            && kept.is_multiple_of(1000)
-                            && mem_guard.check().is_err()
-                        {
-                            tracing::warn!(
-                                rows_accumulated = kept,
-                                "Memory limit reached, stopping query fetch"
-                            );
-                            break;
-                        }
                         if let Err(e) = sink.push(row).await {
                             failure = Some((failing_statement, e));
                             break;
@@ -627,7 +503,7 @@ impl QueryExecutor {
 
                         if is_select {
                             let row_count = sink.kept();
-                            let truncation = truncation_for(limit_reached, mem_guard.triggered());
+                            let truncation = limit_reached.then_some(TruncationReason::RowLimit);
 
                             if execution_time > 1000 {
                                 tracing::warn!(
@@ -800,42 +676,6 @@ impl QueryExecutor {
                 &pool,
             )
             .await);
-        }
-
-        // If memory guard triggered mid-stream, process accumulated rows for current statement
-        if mem_guard.triggered() && stmt_idx >= 0 && sink.kept() != 0 {
-            let idx = stmt_idx as usize;
-            let stmt = &statements[idx];
-            let execution_time = start.elapsed().as_millis() as u64;
-
-            let is_select = returns_rows(stmt);
-
-            if is_select {
-                let info = StatementInfo {
-                    query_id: uuid::Uuid::new_v4().to_string(),
-                    statement_index: idx,
-                    sql: stmt.clone(),
-                    execution_time_ms: execution_time,
-                };
-                let partial = sink
-                    .finish_rows(info, Some(TruncationReason::MemoryGuard), None)
-                    .await;
-                match partial {
-                    Ok(result) => results.push(result),
-                    Err(e) => {
-                        drop(stream);
-                        sink.discard().await;
-                        return Err(tag_statement(
-                            Some(idx),
-                            e,
-                            S::completed(std::mem::take(&mut results)),
-                            &route,
-                            &pool,
-                        )
-                        .await);
-                    }
-                }
-            }
         }
 
         // An editor tab's session outlives the run, and so does a
@@ -1235,26 +1075,6 @@ pub fn split_statements(sql: &str) -> Vec<String> {
     statements
 }
 
-/// Why a result set is short, given what bounded it.
-///
-/// Memory wins when both apply. It is the constraint a user cannot argue
-/// with, and telling them to adjust a row limit when RAM was the cap sends
-/// them to raise a limit that was never binding (#413).
-///
-/// Both inputs are observations rather than inferences: a row was withheld,
-/// or the guard tripped. Comparing the row count against the limit instead
-/// would call a result that happens to be exactly `limit` rows long
-/// truncated, when nothing was left out.
-fn truncation_for(limit_reached: bool, memory_exhausted: bool) -> Option<TruncationReason> {
-    if memory_exhausted {
-        Some(TruncationReason::MemoryGuard)
-    } else if limit_reached {
-        Some(TruncationReason::RowLimit)
-    } else {
-        None
-    }
-}
-
 /// The columns of a result set, read from one of its rows.
 pub(crate) fn columns_of(row: &sqlx::mysql::MySqlRow) -> Vec<ColumnMeta> {
     row.columns()
@@ -1282,118 +1102,6 @@ pub(crate) fn decode_row(row: &sqlx::mysql::MySqlRow) -> Vec<SqlValue> {
         .enumerate()
         .map(|(i, col)| extract_value(row, i, col.type_info().name()))
         .collect()
-}
-
-pub(crate) fn build_select_result(
-    query_id: String,
-    statement_index: usize,
-    sql: String,
-    rows: &[sqlx::mysql::MySqlRow],
-    execution_time_ms: u64,
-    truncation: Option<TruncationReason>,
-    // The columns of a row that was skipped to reach the page offset, used
-    // only when every row of the page was skipped and there is no kept row
-    // to read the shape from (#391).
-    shape: Option<Vec<ColumnMeta>>,
-) -> QueryResult {
-    let columns: Vec<ColumnMeta> = rows.first().map(columns_of).or(shape).unwrap_or_default();
-
-    let result_rows: Vec<Vec<SqlValue>> = rows.iter().map(decode_row).collect();
-
-    let row_count = result_rows.len() as u64;
-
-    QueryResult {
-        query_id,
-        statement_index,
-        sql,
-        columns,
-        rows: result_rows,
-        rows_affected: row_count,
-        execution_time_ms,
-        warnings: vec![],
-        // Derived here and nowhere else, so the flag and the reason cannot
-        // drift apart.
-        rows_truncated: truncation.is_some(),
-        truncation_reason: truncation,
-        total_rows_available: if truncation.is_some() {
-            Some(row_count)
-        } else {
-            None
-        },
-        transaction: None,
-    }
-}
-
-/// Monitors system-wide available memory to prevent OOM crashes.
-/// Checks every 1000 rows during query execution and triggers when
-/// available system memory drops below 512 MB.
-struct MemoryGuard {
-    /// None when the platform's memory information could not be opened. The
-    /// guard is a safety net, so losing it should not stop every query.
-    sys: Option<sysinfo::System>,
-    triggered: bool,
-    floor_mb: u64,
-}
-
-impl MemoryGuard {
-    /// Create a new guard. Reads initial memory state for diagnostics.
-    fn new(floor_mb: u64) -> Self {
-        let sys = match sysinfo::System::new() {
-            Ok(mut sys) => {
-                sys.refresh_memory();
-                let available_mb = sys.available_memory() / 1024 / 1024;
-                let total_mb = sys.total_memory() / 1024 / 1024;
-                tracing::debug!(
-                    available_mb,
-                    total_mb,
-                    floor_mb,
-                    "Memory guard initialized, will stop the fetch if available memory drops below the floor"
-                );
-                Some(sys)
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "Could not read system memory; large fetches are unguarded");
-                None
-            }
-        };
-
-        Self {
-            sys,
-            triggered: false,
-            floor_mb,
-        }
-    }
-
-    /// Refresh system memory and return Err if available memory is below the floor.
-    /// Sets the triggered flag on the first failure so subsequent calls fast-fail.
-    fn check(&mut self) -> Result<(), CoreError> {
-        if self.triggered {
-            return Err(CoreError::OutOfMemory(
-                "Query stopped: available memory critically low".to_string(),
-            ));
-        }
-
-        let Some(sys) = self.sys.as_mut() else {
-            return Ok(());
-        };
-        sys.refresh_memory();
-        let available_mb = sys.available_memory() / 1024 / 1024;
-
-        if available_mb < self.floor_mb {
-            self.triggered = true;
-            tracing::warn!(available_mb, "System memory critically low, stopping query");
-            return Err(CoreError::OutOfMemory(format!(
-                "System memory critically low ({available_mb} MB available). \
-                 Add a LIMIT clause to reduce result size."
-            )));
-        }
-
-        Ok(())
-    }
-
-    fn triggered(&self) -> bool {
-        self.triggered
-    }
 }
 
 /// Which of a connection's in-flight statements a cancel stops.
@@ -1668,42 +1376,6 @@ mod tests {
         assert_eq!(stmts[0], "SELECT 1");
     }
 
-    #[test]
-    fn truncation_for_reports_nothing_when_the_result_fits() {
-        assert_eq!(truncation_for(false, false), None);
-    }
-
-    #[test]
-    fn truncation_for_reports_nothing_when_unbounded() {
-        assert_eq!(truncation_for(false, false), None);
-    }
-
-    #[test]
-    fn truncation_for_reports_the_row_limit_when_it_is_reached() {
-        assert_eq!(
-            truncation_for(true, false),
-            Some(TruncationReason::RowLimit)
-        );
-    }
-
-    #[test]
-    fn truncation_for_reports_memory_even_with_no_limit_set() {
-        assert_eq!(
-            truncation_for(false, true),
-            Some(TruncationReason::MemoryGuard)
-        );
-    }
-
-    #[test]
-    fn truncation_for_prefers_memory_over_the_row_limit() {
-        // Someone already at their row limit who is also out of memory must
-        // not be told to adjust the limit: raising it asks for more memory,
-        // and lowering it does not explain what they are seeing (#413).
-        assert_eq!(
-            truncation_for(true, true),
-            Some(TruncationReason::MemoryGuard)
-        );
-    }
     mod blob_values {
         use super::*;
 
@@ -1831,13 +1503,27 @@ mod tests {
             assert!(log.contains("IDENTIFIED BY <redacted>"), "{log}");
         }
 
+        fn store() -> Arc<ResultStore> {
+            Arc::new(ResultStore::in_memory(1024 * 1024).expect("store"))
+        }
+
         #[tokio::test]
-        async fn execute_spans_do_not_record_the_password() {
+        async fn run_owned_spans_do_not_record_the_password() {
             let exec = executor();
+            let store = store();
             let log = capture(async {
                 // No such connection: the call fails after its spans open,
                 // which is all this needs.
-                let result = exec.execute("missing", SECRET_SQL, None, None, None).await;
+                let result = exec
+                    .run_owned(
+                        "missing".into(),
+                        SECRET_SQL.into(),
+                        None,
+                        None,
+                        None,
+                        &store,
+                    )
+                    .await;
                 assert!(result.is_err());
             })
             .await;
@@ -1845,11 +1531,20 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn execute_owned_spans_do_not_record_the_password() {
+        async fn run_in_session_spans_do_not_record_the_password() {
             let exec = executor();
+            let store = store();
             let log = capture(async {
                 let result = exec
-                    .execute_owned("missing".into(), SECRET_SQL.into(), None, None, None)
+                    .run_in_session(
+                        "tab",
+                        "missing".into(),
+                        SECRET_SQL.into(),
+                        None,
+                        None,
+                        None,
+                        &store,
+                    )
                     .await;
                 assert!(result.is_err());
             })
@@ -1861,15 +1556,17 @@ mod tests {
         async fn agent_route_does_not_record_the_password() {
             // The path MCP tools take.
             let exec = executor();
+            let store = store();
             let log = capture(async {
                 let result = exec
-                    .execute_in(
+                    .run_in(
                         Route::Agent("agent".into()),
                         "missing",
                         SECRET_SQL,
                         None,
                         None,
                         None,
+                        &store,
                     )
                     .await;
                 assert!(result.is_err());

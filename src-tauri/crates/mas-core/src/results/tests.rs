@@ -1,6 +1,77 @@
 use super::*;
 use crate::models::query::SqlValue::{Bool, Bytes, Float, Int, Null, String as Str, UInt};
+use crate::models::query::TruncationReason;
 use std::time::{Duration, Instant};
+
+fn handle_for(stored: &StoredResult, columns: Vec<ColumnMeta>) -> ResultHandle {
+    ResultHandle {
+        result_id: stored.result_id.clone(),
+        statement_index: 2,
+        sql: "SELECT a, b FROM t".to_string(),
+        columns,
+        row_count: stored.row_count,
+        rows_affected: stored.row_count,
+        execution_time_ms: 7,
+        warnings: vec![],
+        truncation_reason: None,
+        transaction: None,
+    }
+}
+
+#[test]
+fn query_result_reads_every_row_back_whole_across_windows() {
+    let (_dir, store) = open_store(64 * MIB);
+    let long = "x".repeat(200_000);
+    let rows: Vec<Vec<SqlValue>> = (0..2500)
+        .map(|n| {
+            let text = if n == 1234 {
+                long.clone()
+            } else {
+                format!("row {n}")
+            };
+            vec![Int(n), Str(text)]
+        })
+        .collect();
+    let stored = put(&store, &["INT", "TEXT"], &rows);
+    let handle = handle_for(&stored, cols(&["INT", "TEXT"]));
+
+    let result = store.query_result(&handle).expect("reads");
+    assert_eq!(result.rows, rows, "every row, in arrival order, whole");
+    assert_eq!(result.query_id, handle.result_id);
+    assert_eq!(result.statement_index, 2);
+    assert_eq!(result.sql, "SELECT a, b FROM t");
+    assert_eq!(result.rows_affected, 2500);
+    assert_eq!(result.execution_time_ms, 7);
+    assert!(!result.rows_truncated);
+    assert_eq!(result.truncation_reason, None);
+    assert_eq!(result.total_rows_available, None);
+    // Reading does not release it.
+    assert_eq!(store.table_count().expect("count"), 1);
+}
+
+#[test]
+fn query_result_carries_the_truncation_and_needs_no_table_without_rows() {
+    let (_dir, store) = open_store(MIB);
+    let stored = put(&store, &["INT"], &[vec![Int(1)], vec![Int(2)]]);
+    let mut handle = handle_for(&stored, cols(&["INT"]));
+    handle.truncation_reason = Some(TruncationReason::RowLimit);
+    let result = store.query_result(&handle).expect("reads");
+    assert!(result.rows_truncated);
+    assert_eq!(result.truncation_reason, Some(TruncationReason::RowLimit));
+    assert_eq!(result.total_rows_available, Some(2));
+
+    // A statement that reported a count has an id the store does not know.
+    let count = ResultHandle {
+        result_id: "never-stored".to_string(),
+        row_count: 0,
+        rows_affected: 9,
+        columns: vec![],
+        ..handle
+    };
+    let result = store.query_result(&count).expect("no table needed");
+    assert!(result.rows.is_empty());
+    assert_eq!(result.rows_affected, 9);
+}
 
 const MIB: u64 = 1024 * 1024;
 

@@ -1,4 +1,6 @@
+mod common;
 use chrono::Utc;
+use common::Collect;
 use mas_core::connection::ConnectionManager;
 use mas_core::error::CoreError;
 use mas_core::models::ConnectionProfile;
@@ -54,7 +56,7 @@ async fn a_statement_past_the_timeout_is_stopped_and_says_so() {
 
     let started = Instant::now();
     let err = executor
-        .execute(&info.id, "SELECT SLEEP(30)", None, None, None)
+        .collect(&info.id, "SELECT SLEEP(30)", None, None, None)
         .await
         .expect_err("a statement past its timeout is not a result");
 
@@ -87,7 +89,7 @@ async fn the_statement_is_killed_on_the_server_rather_than_abandoned() {
     let pool = manager.get_pool(&info.id).unwrap();
 
     let _ = executor
-        .execute(&info.id, "SELECT SLEEP(30)", None, None, None)
+        .collect(&info.id, "SELECT SLEEP(30)", None, None, None)
         .await;
 
     // A killed statement leaves the thread list clean. Checked after a beat,
@@ -112,7 +114,7 @@ async fn a_statement_inside_the_timeout_is_untouched() {
     let info = manager.connect(&profile(Some(10))).await.unwrap();
 
     let results = executor
-        .execute(&info.id, "SELECT SLEEP(1)", None, None, None)
+        .collect(&info.id, "SELECT SLEEP(1)", None, None, None)
         .await
         .expect("a statement that finishes in time is a result");
 
@@ -131,7 +133,7 @@ async fn the_timeout_bounds_the_batch_rather_than_the_gap_between_rows() {
     let info = manager.connect(&profile(Some(2))).await.unwrap();
 
     let err = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT SLEEP(1); SELECT SLEEP(1); SELECT SLEEP(1); SELECT SLEEP(1)",
             None,
@@ -155,7 +157,7 @@ async fn no_timeout_means_no_timeout() {
     let info = manager.connect(&profile(None)).await.unwrap();
 
     let results = executor
-        .execute(&info.id, "SELECT SLEEP(3)", None, None, None)
+        .collect(&info.id, "SELECT SLEEP(3)", None, None, None)
         .await
         .expect("no configured timeout, so nothing to exceed");
 
@@ -178,7 +180,7 @@ async fn a_timed_out_statement_gives_its_connection_back() {
     for attempt in 1..=10 {
         let started = Instant::now();
         let err = executor
-            .execute(&info.id, "SELECT SLEEP(5)", None, None, None)
+            .collect(&info.id, "SELECT SLEEP(5)", None, None, None)
             .await
             .expect_err("a 5s sleep under a 1s timeout is not a result");
 
@@ -196,7 +198,7 @@ async fn a_timed_out_statement_gives_its_connection_back() {
 
     // And the pool is still usable afterwards.
     let results = executor
-        .execute(&info.id, "SELECT 1", None, None, None)
+        .collect(&info.id, "SELECT 1", None, None, None)
         .await
         .expect("the connection should still work");
     assert_eq!(results.len(), 1);
@@ -222,7 +224,7 @@ async fn a_script_that_times_out_keeps_what_ran_before_it() {
     let info = manager.connect(&profile(Some(1))).await.unwrap();
 
     let err = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT 'first' AS label; SELECT SLEEP(5); SELECT 'never'",
             None,
@@ -265,7 +267,7 @@ async fn a_timeout_on_a_session_reports_the_open_transaction() {
 
     let started = Instant::now();
     let err = executor
-        .execute_in_session(
+        .collect_in_session(
             tab,
             info.id.clone(),
             "BEGIN; SELECT SLEEP(5)".to_string(),

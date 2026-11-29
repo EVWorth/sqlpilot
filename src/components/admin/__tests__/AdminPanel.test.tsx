@@ -8,10 +8,13 @@ vi.mock("../../../lib/tauri-api", () => ({
     getOwnThreadIds: vi.fn(),
     killProcess: vi.fn(),
     killQuery: vi.fn(),
-    executeQuery: vi.fn(),
     getServerVariables: vi.fn(),
   },
 }));
+
+// What `runStatement` runs through: the store run and the read back, tested
+// in `stored-rows.test.ts`. It takes the arguments `api.executeQuery` took.
+vi.mock("../../../lib/stored-rows", () => ({ runReadingRows: vi.fn() }));
 
 vi.mock("../UserManagement", () => ({
   UserManagement: ({ connectionId }: { connectionId: string }) => (
@@ -19,6 +22,7 @@ vi.mock("../UserManagement", () => ({
   ),
 }));
 
+import { runReadingRows } from "../../../lib/stored-rows";
 import { api } from "../../../lib/tauri-api";
 
 describe("AdminPanel", () => {
@@ -30,7 +34,7 @@ describe("AdminPanel", () => {
     vi.mocked(api.getProcessList).mockResolvedValue([]);
     vi.mocked(api.getOwnThreadIds).mockResolvedValue([]);
     vi.mocked(api.getServerVariables).mockResolvedValue([]);
-    vi.mocked(api.executeQuery).mockResolvedValue([]);
+    vi.mocked(runReadingRows).mockResolvedValue([]);
   });
 
   it("renders sub-tabs: Process List, Server Variables, Server Status, Users", async () => {
@@ -345,7 +349,7 @@ describe("ServerStatusTab", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(api.executeQuery).mockResolvedValue(mockStatusResults);
+    vi.mocked(runReadingRows).mockResolvedValue(mockStatusResults);
   });
 
   it("renders metric cards after loading", async () => {
@@ -357,7 +361,7 @@ describe("ServerStatusTab", () => {
   });
 
   it("shows error on fetch failure", async () => {
-    vi.mocked(api.executeQuery).mockRejectedValue("Status error");
+    vi.mocked(runReadingRows).mockRejectedValue("Status error");
     render(<AdminPanel connectionId={mockConnectionId} />);
     fireEvent.click(screen.getByText("Server Status"));
     expect(await screen.findByText("Status error")).toBeDefined();

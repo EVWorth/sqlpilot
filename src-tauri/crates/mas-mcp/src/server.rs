@@ -901,9 +901,9 @@ impl SqlPilot {
             Some(format!(
                 "Stopped at {row_count} rows: {}.",
                 match result.truncation_reason {
-                    Some(mas_core::models::query::TruncationReason::MemoryGuard) =>
-                        "memory ran low mid-fetch, so a larger limit will not help — narrow the \
-                         projection or add a WHERE clause",
+                    Some(mas_core::models::query::TruncationReason::StoreFull) =>
+                        "the app's result store is full, so a larger limit will not help — \
+                         narrow the projection or add a WHERE clause",
                     _ => "the row limit was reached",
                 }
             ))

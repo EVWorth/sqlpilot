@@ -54,10 +54,6 @@ pub enum TruncationReason {
     /// The caller's row limit was reached. Asking for fewer rows, or raising
     /// the limit, is a meaningful response.
     RowLimit,
-    /// Available system memory fell below the guard's floor mid-fetch, so the
-    /// fetch stopped early. A larger LIMIT cannot help; a narrower projection
-    /// or a WHERE clause can.
-    MemoryGuard,
     /// The result store reached its size budget, so the rest of the result
     /// was not kept. Only a run that writes to the store reports it.
     /// Releasing other results, or a narrower query, makes room; a larger

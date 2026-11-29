@@ -6,14 +6,16 @@
 //! is per process:
 //!
 //! ```text
-//! cargo test -p mas-core --release --test memory_baseline -- --ignored --exact narrow_100k --nocapture
+//! cargo test -p mas-core --release --test memory_baseline -- --ignored --exact narrow_100k_store --nocapture
 //! ```
 //!
-//! Each workload has a second case, `*_store`, that runs it into the result
-//! store instead (`run_owned`) and prints the same lines, so the two can be
-//! read side by side. There the "IPC JSON" is what one screen of the grid
-//! costs: the handles plus a window of 200 rows.
+//! Each workload runs into the result store (`run_owned`). The "IPC JSON"
+//! is what one screen of the grid costs: the handles plus a window of 200
+//! rows. The cases that returned a result whole went with that path; the
+//! numbers they printed are in `docs/design/RESULT_STORE.md`.
+mod common;
 use chrono::Utc;
+use common::Collect;
 use mas_core::connection::ConnectionManager;
 use mas_core::models::{ConnectionProfile, SqlValue};
 use mas_core::query::QueryExecutor;
@@ -78,63 +80,6 @@ fn payload_bytes(rows: &[Vec<SqlValue>]) -> usize {
         .sum()
 }
 
-async fn measure(label: &str, setup: &[&str], query: &str) {
-    let manager = Arc::new(ConnectionManager::new());
-    let executor = QueryExecutor::new(manager.clone());
-    let info = manager.connect(&test_profile()).await.unwrap();
-    let db = || Some("test_db".to_string());
-    for statement in setup {
-        executor
-            .execute(&info.id, statement, db(), None, None)
-            .await
-            .unwrap_or_else(|e| panic!("setup failed: {statement}: {e}"));
-    }
-
-    let (idle, _) = memory_mb();
-    let results = executor
-        .execute(&info.id, query, db(), None, None)
-        .await
-        .unwrap();
-    let (fetched, fetched_peak) = memory_mb();
-    let rows = &results[0].rows;
-    let payload = payload_bytes(rows) as f64 / 1048576.0;
-
-    // What Tauri does with a command's return value: the whole result as one
-    // JSON string, built while the rows are still alive.
-    let json = serde_json::to_string(&results).unwrap();
-    let (serialized, serialized_peak) = memory_mb();
-
-    // The same bytes the webview receives, for measuring its side.
-    if let Ok(dir) = std::env::var("MEM_BASELINE_DUMP") {
-        let name = label.split(',').next().unwrap_or(label).replace(' ', "_");
-        std::fs::write(format!("{dir}/{name}.json"), &json).unwrap();
-    }
-
-    println!("== {label}");
-    println!("rows                    {}", rows.len());
-    println!("truncated               {:?}", results[0].truncation_reason);
-    println!("cell data               {payload:8.1} MB");
-    println!("idle RSS                {idle:8.1} MB");
-    println!(
-        "rows held               {:8.1} MB over idle (peak {:.1})",
-        fetched - idle,
-        fetched_peak - idle
-    );
-    println!(
-        "IPC JSON                {:8.1} MB",
-        json.len() as f64 / 1048576.0
-    );
-    println!(
-        "rows + JSON held        {:8.1} MB over idle (peak {:.1})",
-        serialized - idle,
-        serialized_peak - idle
-    );
-    println!(
-        "peak / cell data        {:8.1}x",
-        (serialized_peak - idle) / payload
-    );
-}
-
 /// Rows in the window the store-path cases serialise: a screen of the grid
 /// and its margin.
 const WINDOW_ROWS: u32 = 200;
@@ -142,7 +87,7 @@ const WINDOW_ROWS: u32 = 200;
 /// The cell limit `result_window` applies.
 const WINDOW_CELL_BYTES: u32 = 64 * 1024;
 
-/// The same workload as [`measure`], written to the result store.
+/// Run a workload into the result store and print what it cost.
 async fn measure_store(label: &str, setup: &[&str], query: &str) {
     let manager = Arc::new(ConnectionManager::new());
     let executor = QueryExecutor::new(manager.clone());
@@ -150,7 +95,7 @@ async fn measure_store(label: &str, setup: &[&str], query: &str) {
     let db = || Some("test_db".to_string());
     for statement in setup {
         executor
-            .execute(&info.id, statement, db(), None, None)
+            .collect(&info.id, statement, db(), None, None)
             .await
             .unwrap_or_else(|e| panic!("setup failed: {statement}: {e}"));
     }
@@ -294,28 +239,6 @@ const BLOB_SETUP: &[&str] = &[
            FROM (SELECT 0 d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) a
            CROSS JOIN (SELECT 0 d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) b) seq",
 ];
-
-#[tokio::test]
-#[ignore = "a measurement, and it needs a live MySQL server"]
-async fn narrow_100k() {
-    measure(
-        "100,000 narrow rows, 7 columns",
-        NARROW_SETUP,
-        "SELECT * FROM mem_narrow",
-    )
-    .await;
-}
-
-#[tokio::test]
-#[ignore = "a measurement, and it needs a live MySQL server"]
-async fn blob_100mb() {
-    measure(
-        "100 rows with a 1 MB BLOB each",
-        BLOB_SETUP,
-        "SELECT * FROM mem_blob",
-    )
-    .await;
-}
 
 #[tokio::test]
 #[ignore = "a measurement, and it needs a live MySQL server"]

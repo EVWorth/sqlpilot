@@ -1,4 +1,6 @@
+mod common;
 use chrono::Utc;
+use common::Collect;
 use mas_core::connection::ConnectionManager;
 use mas_core::error::CoreError;
 use mas_core::models::{ConnectionProfile, SqlValue};
@@ -66,7 +68,7 @@ async fn in_tab(
     sql: &str,
 ) -> Vec<mas_core::models::QueryResult> {
     executor
-        .execute_in_session(
+        .collect_in_session(
             TAB,
             id.to_string(),
             sql.to_string(),
@@ -85,7 +87,7 @@ async fn outside(
     sql: &str,
 ) -> Vec<mas_core::models::QueryResult> {
     executor
-        .execute(id, sql, Some("test_db".to_string()), None, None)
+        .collect(id, sql, Some("test_db".to_string()), None, None)
         .await
         .unwrap_or_else(|e| panic!("ran {sql} outside the tab: {e}"))
 }

@@ -750,16 +750,16 @@ describe("ResultsGrid (browser)", () => {
     expect(screen.queryByText(/Results truncated/)).not.toBeInTheDocument();
   });
 
-  it("blames memory, not the LIMIT, when the memory guard stopped the fetch", () => {
+  it("blames the result store, not the LIMIT, when the store filled", () => {
     // The banner said "add a LIMIT clause" whatever the cause, so a user
     // already at LIMIT 10000 would raise it — asking for more of the
     // resource that had just run out (#413).
     resultState.results = [
-      makeResult({ rows_truncated: true, truncation_reason: "memory_guard", rows: [] }),
+      makeResult({ rows_truncated: true, truncation_reason: "store_full", rows: [] }),
     ];
     render(<ResultsGrid />);
 
-    expect(screen.getByText(/low on memory/)).toBeInTheDocument();
+    expect(screen.getByText(/keeps results in is full/)).toBeInTheDocument();
     expect(screen.queryByText(/add a LIMIT clause/i)).not.toBeInTheDocument();
   });
 

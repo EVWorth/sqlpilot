@@ -18,9 +18,7 @@ export type {
   RoutineInfo,
   ServerVariable,
   SqliteColumnInfo,
-  SqliteColumnMeta,
   SqliteIndexInfo,
-  SqliteQueryResult,
   SqliteTableInfo,
   SqlValue,
   SSLConfig,
@@ -48,9 +46,10 @@ export interface StoredResultRef {
 }
 
 /**
- * A result as the app holds it: what `execute_query` returns, or, for a run
- * that kept its rows in the backend, the same shape with `rows` empty and
- * `stored` saying where they are. Read its size with `resultRowCount`
+ * A result as the app holds it. A run keeps its rows in the backend's result
+ * store, so the grid's results have `rows` empty and `stored` saying where
+ * they are; `runStatement` reads them back and returns `rows` filled with no
+ * `stored` (lib/stored-rows.ts). Read its size with `resultRowCount`
  * (lib/stored-result.ts), never `rows.length`.
  */
 export type QueryResult = QueryResult_Serialize & { stored?: StoredResultRef };

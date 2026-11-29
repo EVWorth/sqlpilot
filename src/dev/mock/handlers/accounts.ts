@@ -1,7 +1,7 @@
 // Server accounts: `mysql.user`, the role tables, SHOW GRANTS and the user
 // statements, so the admin panel's Users and Roles tabs have people in them.
 //
-// Not a handler file of its own: the Users tab reads through `execute_query`,
+// Not a handler file of its own: the Users tab reads through `run_query`,
 // so query.ts hands these statements here first. Accounts are kept in memory
 // and changed by CREATE USER, DROP USER, ALTER USER, RENAME USER, CREATE ROLE,
 // GRANT and REVOKE, so creating a user and refreshing shows them.

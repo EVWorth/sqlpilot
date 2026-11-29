@@ -25,9 +25,9 @@ describe("GridBanners row-limit banner", () => {
     window.removeEventListener(FOCUS_ROW_LIMIT_EVENT, heard);
   });
 
-  it("does not offer it when memory, not the limit, was the cap", () => {
+  it("does not offer it when the result store, not the limit, was the cap", () => {
     render(
-      <GridBanners rowsShown={1000} truncated truncationReason="memory_guard" warnings={[]} rowCount={rowCount} />,
+      <GridBanners rowsShown={1000} truncated truncationReason="store_full" warnings={[]} rowCount={rowCount} />,
     );
 
     expect(screen.queryByRole("button", { name: "Change LIMIT" })).toBeNull();

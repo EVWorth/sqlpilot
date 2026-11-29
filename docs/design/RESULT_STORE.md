@@ -1,8 +1,11 @@
 # Backend-owned results
 
-Status: done for the results grid. Every result the grid shows is kept in the
-store, with no setting to turn it off. What still reads whole results is
-listed under "What still reads whole results" below. Tracking issue: #967.
+Status: done. Every query result the app runs is kept in the store, the
+agents' MCP tools included, with no setting to turn it off and no other path
+left (`execute_query`, `sqlite_execute` and `MemoryGuard` are gone). Callers
+that want values rather than a grid read theirs back at once ("What reads
+results whole" below); EXPLAIN reads its plan back the same way.
+Tracking issue: #967.
 
 ## Why
 
@@ -22,8 +25,8 @@ JSON parsed in Chromium):
 Export makes it worse: the webview sends the whole result back to the backend
 and receives the file's text in return.
 
-The row limit and `MemoryGuard` bound how big a result may get. Neither removes
-a copy. This design removes them: the backend owns the result, and the webview
+The row limit and a free-memory guard (`MemoryGuard`, since removed) bounded
+how big a result could get. Neither removed a copy. This design removes them: the backend owns the result, and the webview
 holds only the rows on screen.
 
 ## Shape
@@ -123,10 +126,11 @@ result_release(result_ids)
 
 ## As built
 
-- **`run_query`** takes what `execute_query` takes and returns
-  `Vec<ResultHandle>`. One fetch loop serves both: it writes rows to a sink,
-  which either collects them (the old path) or appends them to the store in
-  batches of 1,000 rows or 4 MiB.
+- **`run_query`** takes the SQL, database, row limit, offset and session and
+  returns `Vec<ResultHandle>`. The fetch loop writes rows to a sink that
+  appends them to the store in batches of 1,000 rows or 4 MiB. It is the only
+  sink: EXPLAIN runs into the store too, and reads its plan back with
+  `ResultStore::query_result` and frees it.
 - **A statement with no rows stores nothing.** Its handle has `row_count` 0
   and an id the store does not know, so a window is only asked for when
   `row_count` is above zero.
@@ -162,8 +166,8 @@ result_release(result_ids)
   store opens and by a 4,096-column test. Connections to the user's own
   SQLite files keep the standard 2,000.
 - **SQLite files.** `sqlite_run_query` puts a SQLite file's results in the
-  same store. Values are stored as `sqlite_execute` shows them, so a BLOB is
-  the text `<blob N bytes>` and every column is text.
+  same store. A BLOB is stored as the text `<blob N bytes>` and every column
+  is text, as SQLite results were always shown.
 
 ## The grid over the store
 
@@ -172,18 +176,25 @@ result_release(result_ids)
   `DataSource.runStored`). That covers the editor, the schema tree's table and
   DDL tabs, history re-runs, statements from the designer and the routine
   viewer's DROP, and the refresh after a grid save.
-- **What still reads whole results.** These reads are for the app's own use,
-  not for the grid, and they stay on `execute_query` (`lib/run-statement.ts`):
-  - the admin tabs (status, users, replication, variables)
-  - EXPLAIN, whose plan the app parses
+- **What reads results whole.** The app's own reads, not the grid's, go
+  through `lib/run-statement.ts`, which runs them into the store too and reads
+  every row straight back (`runReadingRows` in `src/lib/stored-rows.ts`):
+  - the admin tabs and dialogs (status, users, roles, replication, variables)
   - row counts
-  - import and restore
+  - import, the schema tree's DROP, TRUNCATE and RENAME, and the grid save's
+    fallback when the tab's session cannot take the edits
+  - the routine viewer's result sets
 
-  They are small by nature, and keeping them in the store would add round
-  trips for nothing. The routine viewer draws a procedure's result sets in
-  its own table, so it asks for at most the editor's row limit, or 10,000
-  rows with the limit off. Agents on the MCP server read through the
-  executor in Rust, which caps their results itself.
+  It reads in windows of 1,000 rows, fetches any cell the window cut at
+  64 KiB whole, and releases the results before it returns, on a failure
+  (`completedHandles`) and when a read throws as well. A SQLite connection
+  goes to `sqlite_run_query`.
+  The routine viewer draws a procedure's result sets in its own table, so it
+  asks for at most the editor's row limit, or 10,000 rows with the limit off.
+  Agents on the MCP server run through the same store in Rust: the
+  workspace runs the statement into it, reads the rows back
+  (`ResultStore::query_result`, capped by the statement's limit) and
+  releases them, on errors too.
 - **A stored result** is a `QueryResult` with `rows` empty and a `stored`
   reference (`src/lib/stored-result.ts`), so result tabs, banners, history
   and paging read the same fields they always have. Its size is
@@ -212,14 +223,11 @@ result ids, not its rows. The store file is deleted on exit, and any file left
 by a crash is deleted at the next start.
 
 The store has a size budget (a setting). A run that would exceed it stops
-reading and reports the result as truncated, which replaces `MemoryGuard`'s
-free-memory check.
+reading and reports the result as truncated (`store_full`). It replaced
+`MemoryGuard`'s free-memory check.
 
 ## What stays as it is
 
-- `execute_query` keeps returning whole results for callers that are not the
-  results grid and whose results are small: the admin tabs, the schema tree,
-  the routine viewer, EXPLAIN.
 - The row limit setting. It also protects the server from an accidental
   `SELECT *` on a huge table, so it stays a preference. Whether its default
   should rise once results are cheap to hold is a separate decision.
@@ -257,9 +265,10 @@ Each stage is one or more PRs into `dev`, and each re-runs the baseline.
 3. **Everything that reads rows.** Copy, export, the cell and BLOB viewers,
    grid edits, row counts, the agent's result context. Done, behind the
    setting.
-4. **Turn the setting on by default** once it has been used in the desktop
-   app on Linux, macOS and Windows.
-5. **Remove the old path** for editor results, and `MemoryGuard` with it.
+4. **On by default.** Done in 1.7.0, then the setting was removed.
+5. **Remove the old path.** Done: every caller and the MCP tools run through
+   the store; `execute_query`, `sqlite_execute`, the whole-result executor
+   methods and `MemoryGuard` are deleted.
 
 ## Risks
 

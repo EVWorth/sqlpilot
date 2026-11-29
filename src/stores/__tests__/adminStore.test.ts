@@ -6,11 +6,14 @@ const api = vi.hoisted(() => ({
   killQuery: vi.fn(),
   killProcess: vi.fn(),
   getServerVariables: vi.fn(),
-  executeQuery: vi.fn(),
   getDatabases: vi.fn(),
 }));
 
+const runReadingRows = vi.hoisted(() => vi.fn());
+
 vi.mock("../../lib/tauri-api", () => ({ api }));
+// What `runStatement` runs through, tested in `stored-rows.test.ts`.
+vi.mock("../../lib/stored-rows", () => ({ runReadingRows }));
 
 import { grantsOf, processListOf, useAdminStore, variablesOf } from "../adminStore";
 import { useConnectionStore } from "../connectionStore";
@@ -138,11 +141,11 @@ describe("adminStore", () => {
 
   describe("grants", () => {
     it("reads the account's grants, quoting user and host", async () => {
-      api.executeQuery.mockResolvedValue(grantRows("GRANT USAGE ON *.* TO `o'neil`@`%`"));
+      runReadingRows.mockResolvedValue(grantRows("GRANT USAGE ON *.* TO `o'neil`@`%`"));
 
       await useAdminStore.getState().loadGrants("v1", "conn-1", "o'neil", "%");
 
-      expect(api.executeQuery).toHaveBeenCalledWith("conn-1", "SHOW GRANTS FOR 'o''neil'@'%'", undefined, undefined);
+      expect(runReadingRows).toHaveBeenCalledWith("conn-1", "SHOW GRANTS FOR 'o''neil'@'%'", undefined, undefined);
       expect(grantsOf(useAdminStore.getState(), "v1")).toEqual({
         grants: ["GRANT USAGE ON *.* TO `o'neil`@`%`"],
         loading: false,
@@ -151,7 +154,7 @@ describe("adminStore", () => {
     });
 
     it("says why the grants could not be read", async () => {
-      api.executeQuery.mockRejectedValue("There is no such grant defined");
+      runReadingRows.mockRejectedValue("There is no such grant defined");
 
       await useAdminStore.getState().loadGrants("v1", "conn-1", "app", "%");
 
@@ -167,7 +170,7 @@ describe("adminStore", () => {
       useConnectionStore.setState({
         activeConnections: [{ id: "conn-1", name: "Local" }],
       } as unknown as Partial<ReturnType<typeof useConnectionStore.getState>>);
-      api.executeQuery.mockResolvedValue(grantRows("GRANT USAGE ON *.* TO `app`@`%`"));
+      runReadingRows.mockResolvedValue(grantRows("GRANT USAGE ON *.* TO `app`@`%`"));
       const store = useAdminStore.getState();
 
       await store.loadGrants("v1", "conn-1", "app", "%");
@@ -181,7 +184,7 @@ describe("adminStore", () => {
     });
 
     it("hands the grant lines to a caller that keeps them, or null without a result set", async () => {
-      api.executeQuery.mockResolvedValueOnce(grantRows("GRANT SELECT ON `shop`.* TO `app`@`%`"))
+      runReadingRows.mockResolvedValueOnce(grantRows("GRANT SELECT ON `shop`.* TO `app`@`%`"))
         .mockResolvedValueOnce([]);
       const store = useAdminStore.getState();
 

@@ -7,9 +7,9 @@ import { useConnectionStore } from "./connectionStore";
  *
  * `resultStore` has had this gate since #393, but only statements routed
  * through `resultStore.executeQuery` ever reached it. Grid cell edits, the
- * admin panel, import and restore all call `api.executeQuery` directly, so
- * editing a cell on a connection marked production wrote to it with no
- * confirmation at all (#588).
+ * admin panel, import and restore ran their statements on their own (now
+ * through `lib/run-statement.ts`), so editing a cell on a connection marked
+ * production wrote to it with no confirmation at all (#588).
  *
  * The reason they went direct is that the store's gate cannot be awaited: it
  * raises a dialog and returns, leaving the caller no way to learn whether the

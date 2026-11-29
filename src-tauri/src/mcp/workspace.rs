@@ -22,13 +22,15 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use mas_core::connection::{ConnectionManager, ConnectionStore, Route};
-use mas_core::error::CoreError;
+use mas_core::error::{Completed, CoreError};
 use mas_core::history::{HistoryEntry, HistoryQuery, HistoryStore};
 use mas_core::models::query::QueryResult;
+use mas_core::models::ResultHandle;
 use mas_core::query::staged::{
     CancelReach, StageError, StagedWrite as CoreStagedWrite, DEFAULT_DEADLINE,
 };
 use mas_core::query::{ExplainFormat, ExplainResponse, QueryExecutor};
+use mas_core::results::ResultStore;
 use mas_core::schema::inspector::{
     ColumnInfo, DatabaseInfo, ForeignKeyInfo, IndexInfo, ReferencingKey, RoutineInfo, SchemaMatch,
     TableInfo, TriggerInfo, ViewInfo,
@@ -60,6 +62,10 @@ pub struct AppWorkspace {
     /// Schema reads, on this agent session's own connections.
     inspector: Arc<SchemaInspector>,
     executor: Arc<QueryExecutor>,
+    /// Where the rows of what an agent runs are written, as the editor's
+    /// are: the app's one result store (`docs/design/RESULT_STORE.md`). A
+    /// result lives there only while the tool call reads it.
+    results: Arc<ResultStore>,
     state: McpState,
     /// Which agent session this is. Everything it runs goes to connections of
     /// its own, keyed by this, so neither the editor nor another agent waits
@@ -115,6 +121,7 @@ impl AppWorkspace {
         store: Arc<ConnectionStore>,
         history: Arc<HistoryStore>,
         executor: Arc<QueryExecutor>,
+        results: Arc<ResultStore>,
         state: McpState,
     ) -> Self {
         Self::in_session(
@@ -123,6 +130,7 @@ impl AppWorkspace {
             store,
             history,
             executor,
+            results,
             state,
         )
     }
@@ -135,6 +143,7 @@ impl AppWorkspace {
         store: Arc<ConnectionStore>,
         history: Arc<HistoryStore>,
         executor: Arc<QueryExecutor>,
+        results: Arc<ResultStore>,
         state: McpState,
     ) -> Self {
         let session = format!("agent-{}", uuid::Uuid::new_v4());
@@ -150,9 +159,81 @@ impl AppWorkspace {
             history,
             store,
             executor,
+            results,
             state,
             session,
             owner: OnceLock::new(),
+        }
+    }
+
+    /// Run `sql` on this session's connections, its rows written to the
+    /// result store, and read every result back whole.
+    ///
+    /// The row cap is the `limit` the statement ran with, so what is read
+    /// back is bounded by it (or by the store's budget, which reports
+    /// `StoreFull`). Every result is released however the call ends: after
+    /// reading, when reading fails, when the run fails part way with results
+    /// already stored, and when the tool call is dropped while reading.
+    async fn run_and_read(
+        &self,
+        connection_id: &str,
+        database: Option<&str>,
+        sql: &str,
+        limit: Option<u64>,
+    ) -> Result<Vec<QueryResult>, CoreError> {
+        let held = self.run_held(connection_id, database, sql, limit).await?;
+        let store = Arc::clone(&self.results);
+        let handles = held.handles.clone();
+        tokio::task::spawn_blocking(move || {
+            handles
+                .iter()
+                .map(|handle| store.query_result(handle))
+                .collect::<Result<Vec<QueryResult>, CoreError>>()
+        })
+        .await
+        .map_err(|e| CoreError::Storage(format!("Reading a result back failed: {e}")))?
+    }
+
+    /// Run `sql` on this session's connections into the result store. The
+    /// results are released when what this returns is dropped; on a failure,
+    /// the ones that completed before it are released at once.
+    async fn run_held(
+        &self,
+        connection_id: &str,
+        database: Option<&str>,
+        sql: &str,
+        limit: Option<u64>,
+    ) -> Result<Held, CoreError> {
+        let ran = self
+            .executor
+            .run_in(
+                self.route(),
+                connection_id,
+                sql,
+                database.map(str::to_string),
+                limit,
+                None,
+                &self.results,
+            )
+            .await;
+        match ran {
+            Ok(handles) => Ok(Held {
+                store: Arc::clone(&self.results),
+                handles,
+            }),
+            Err(e) => {
+                if let CoreError::AtStatement {
+                    completed: Completed::Handles(handles),
+                    ..
+                } = &e
+                {
+                    drop(Held {
+                        store: Arc::clone(&self.results),
+                        handles: handles.clone(),
+                    });
+                }
+                Err(e)
+            }
         }
     }
 
@@ -186,6 +267,7 @@ impl Workspace for AppWorkspace {
             self.store.clone(),
             self.history.clone(),
             self.executor.clone(),
+            self.results.clone(),
             self.state.clone(),
         )))
     }
@@ -386,6 +468,7 @@ impl Workspace for AppWorkspace {
             self.route(),
             &self.connections,
             &self.executor,
+            &self.results,
             connection_id,
             sql.to_string(),
             database.map(str::to_string),
@@ -484,16 +567,8 @@ impl Workspace for AppWorkspace {
         // can see what their agent did. On this session's own connections,
         // though, so it cannot take the editor's or another agent's (#731).
         let connection_id = self.live(connection_id)?;
-        self.executor
-            .execute_in(
-                self.route(),
-                &connection_id,
-                sql,
-                database.map(str::to_string),
-                None,
-                None,
-            )
-            .await?;
+        // Nothing of what it returns is wanted, so nothing is read back.
+        self.run_held(&connection_id, database, sql, None).await?;
         Ok(())
     }
 
@@ -506,15 +581,7 @@ impl Workspace for AppWorkspace {
     ) -> Result<QueryResult, CoreError> {
         let connection_id = &self.live(connection_id)?;
         let results = self
-            .executor
-            .execute_in(
-                self.route(),
-                connection_id,
-                sql,
-                database.map(str::to_string),
-                limit.map(u64::from),
-                None,
-            )
+            .run_and_read(connection_id, database, sql, limit.map(u64::from))
             .await?;
 
         // One statement in, so one result out. An empty vector would mean the
@@ -525,6 +592,30 @@ impl Workspace for AppWorkspace {
             .into_iter()
             .next()
             .ok_or_else(|| CoreError::Query("The statement produced no result at all.".to_string()))
+    }
+}
+
+/// Results in the store that are released when this is dropped.
+struct Held {
+    store: Arc<ResultStore>,
+    handles: Vec<ResultHandle>,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let ids: Vec<String> = self.handles.drain(..).map(|h| h.result_id).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let store = Arc::clone(&self.store);
+        // Off the async runtime when there is one: dropping a large result's
+        // table is real work.
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn_blocking(move || store.release(&ids));
+            }
+            Err(_) => store.release(&ids),
+        }
     }
 }
 
@@ -542,6 +633,7 @@ mod tests {
             store.clone(),
             Arc::new(HistoryStore::in_memory().unwrap()),
             Arc::new(QueryExecutor::new(manager)),
+            Arc::new(ResultStore::in_memory(1024 * 1024).unwrap()),
             McpState::default(),
         );
         (workspace, store)

@@ -181,8 +181,8 @@ const sqlite: DataSource = {
   },
   // The row limit and page offset are applied while reading, as on MySQL
   // (#933). There are no sessions: one connection serves every tab.
-  // Every column is text and a BLOB is `<blob N bytes>` in the store, as
-  // `sqlite_execute` shows them (docs/design/RESULT_STORE.md, "As built").
+  // Every column is text and a BLOB is `<blob N bytes>` in the store
+  // (docs/design/RESULT_STORE.md, "As built").
   runStored: async (c, sql, _d, limit, offset) => (await api.sqliteRunQuery(c, sql, limit, offset)).map(fromHandle),
 };
 

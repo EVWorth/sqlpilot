@@ -10,6 +10,7 @@ use chrono::Utc;
 use mas_core::connection::ConnectionManager;
 use mas_core::models::ConnectionProfile;
 use mas_core::query::QueryExecutor;
+use mas_core::results::ResultStore;
 use mas_mcp::analysis::{profile_column_sql, table_stats_sql, top_values_sql};
 use std::sync::Arc;
 
@@ -86,14 +87,24 @@ impl Live {
         }
     }
 
+    /// Run one statement into a store of its own, as the MCP tools run
+    /// theirs, and read its result back whole.
     async fn run(&self, sql: &str) -> mas_core::models::query::QueryResult {
-        self.executor
-            .execute(&self.id, sql, Some(DB.to_string()), Some(20), None)
+        let store = Arc::new(ResultStore::in_memory(64 * 1024 * 1024).unwrap());
+        let handles = self
+            .executor
+            .run_owned(
+                self.id.clone(),
+                sql.to_string(),
+                Some(DB.to_string()),
+                Some(20),
+                None,
+                &store,
+            )
             .await
-            .unwrap_or_else(|e| panic!("{sql}: {e}"))
-            .into_iter()
-            .next()
-            .expect("one statement, one result")
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        let handle = handles.first().expect("one statement, one result");
+        store.query_result(handle).expect("reads back")
     }
 
     async fn finish(self) {

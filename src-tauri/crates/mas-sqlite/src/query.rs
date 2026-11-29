@@ -11,52 +11,6 @@ pub struct SqliteColumnMeta {
     pub is_primary_key: bool,
 }
 
-#[derive(Debug, Clone, Serialize, specta::Type)]
-pub struct SqliteQueryResult {
-    pub query_id: String,
-    // JSON already serialises this as a number and JS truncates past 2^53;
-    // declaring it as f64 documents the existing behaviour rather than
-    // changing it. Row counts, byte sizes, timings and ids never approach it.
-    #[specta(type = specta_typescript::Number)]
-    pub statement_index: usize,
-    /// The statement this result came from, trimmed and without its `;`, so
-    /// history can say which statement of a script ran (#928).
-    pub sql: String,
-    pub columns: Vec<SqliteColumnMeta>,
-    // SQLite is dynamically typed, so cell values are arbitrary JSON. Exported
-    // as `unknown[][]`, matching the hand-written type this replaces, and
-    // sidestepping serde_json::Value's i64 arm which specta refuses to export.
-    #[specta(type = Vec<Vec<specta_typescript::Unknown>>)]
-    pub rows: Vec<Vec<serde_json::Value>>,
-    #[specta(type = specta_typescript::Number)]
-    pub rows_affected: u64,
-    #[specta(type = specta_typescript::Number)]
-    pub execution_time_ms: u64,
-    pub warnings: Vec<String>,
-    /// Whether rows were withheld. Set from `truncation_reason` where the
-    /// result is built, so the two cannot disagree (#933).
-    pub rows_truncated: bool,
-    /// Why rows were withheld, when they were, as the MySQL executor reports
-    /// it: the banner's advice depends on whether the cap was the row limit
-    /// or memory.
-    pub truncation_reason: Option<SqliteTruncationReason>,
-    /// Whether the connection is inside a transaction after this statement,
-    /// from `sqlite3_get_autocommit` rather than guessed from the SQL (#933).
-    /// SQLite answers this for free, so every result carries it.
-    pub in_transaction: bool,
-}
-
-/// What stopped a SQLite result set from being complete. The same values as
-/// `mas_core`'s `TruncationReason`, which this crate does not depend on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
-#[serde(rename_all = "snake_case")]
-pub enum SqliteTruncationReason {
-    /// The caller's row limit was reached.
-    RowLimit,
-    /// Free system memory fell below the floor mid-fetch.
-    MemoryGuard,
-}
-
 /// How much of each result set to keep, as the MySQL executor takes it.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FetchWindow {
@@ -66,73 +20,19 @@ pub struct FetchWindow {
     pub offset: Option<u64>,
 }
 
-/// The free-RAM floor a fetch stops at, in MB: `mas_core`'s default.
-pub const DEFAULT_MEMORY_FLOOR_MB: u64 = 512;
-
-/// How often, in rows kept, free memory is checked during a fetch.
-const MEMORY_CHECK_EVERY: usize = 1000;
-
 pub struct SqliteQueryExecutor {
     manager: Arc<SqliteConnectionManager>,
-    /// How little free RAM stops a fetch, in MB. A field so a test can set it
-    /// above the machine's free memory and reach the truncation path.
-    memory_floor_mb: u64,
 }
 
 impl SqliteQueryExecutor {
     pub fn new(manager: Arc<SqliteConnectionManager>) -> Self {
-        Self::with_memory_floor_mb(manager, DEFAULT_MEMORY_FLOOR_MB)
-    }
-
-    /// An executor that stops fetching at a chosen free-RAM floor.
-    pub fn with_memory_floor_mb(
-        manager: Arc<SqliteConnectionManager>,
-        memory_floor_mb: u64,
-    ) -> Self {
-        Self {
-            manager,
-            memory_floor_mb,
-        }
-    }
-
-    /// Run `sql` and keep every row, bounded only by the memory guard.
-    pub async fn execute(
-        &self,
-        connection_id: &str,
-        sql: &str,
-    ) -> Result<Vec<SqliteQueryResult>, SqliteError> {
-        self.execute_window(connection_id, sql, FetchWindow::default())
-            .await
-    }
-
-    /// Run `sql`, keeping at most `window.limit` rows of each result set after
-    /// skipping `window.offset` of them (#933).
-    ///
-    /// The cap is applied while reading rather than by editing the SQL, as
-    /// the MySQL executor applies it, so it bounds `PRAGMA` output and
-    /// `RETURNING` rows as well as a `SELECT` and cannot break a statement.
-    #[tracing::instrument(skip(self, sql))]
-    pub async fn execute_window(
-        &self,
-        connection_id: &str,
-        sql: &str,
-        window: FetchWindow,
-    ) -> Result<Vec<SqliteQueryResult>, SqliteError> {
-        let conn = self.manager.get(connection_id)?;
-        let sql = sql.to_string();
-        let floor_mb = self.memory_floor_mb;
-        tokio::task::spawn_blocking(move || {
-            execute_sync(&conn, &sql, window, &mut MemoryGuard::new(floor_mb))
-        })
-        .await
-        .map_err(|e| SqliteError::Query(e.to_string()))?
+        Self { manager }
     }
 }
 
 /// One value of a row, as SQLite holds it, for a [`RowConsumer`].
 ///
-/// Text that is not valid UTF-8 is read with the bad bytes replaced, as
-/// [`SqliteQueryExecutor::execute`] reads it.
+/// Text that is not valid UTF-8 is read with the bad bytes replaced.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SqliteValue {
     Null,
@@ -224,8 +124,7 @@ pub enum StreamTruncation {
     ConsumerFull,
 }
 
-/// One statement of a streamed run: a [`SqliteQueryResult`] without its
-/// rows, which went to the consumer.
+/// One statement of a streamed run. Its rows went to the consumer.
 #[derive(Debug, Clone)]
 pub struct StreamedResult<O> {
     pub query_id: String,
@@ -239,7 +138,9 @@ pub struct StreamedResult<O> {
     pub execution_time_ms: u64,
     pub warnings: Vec<String>,
     pub truncation: Option<StreamTruncation>,
-    /// As on [`SqliteQueryResult`].
+    /// Whether the connection is inside a transaction after this
+    /// statement, from `sqlite3_get_autocommit` rather than guessed from the
+    /// SQL (#933). SQLite answers this for free, so every result carries it.
     pub in_transaction: bool,
     /// What the consumer returned from `finish`; `None` for a statement
     /// that returns no columns.
@@ -274,15 +175,16 @@ impl<O> StreamFailure<O> {
 }
 
 impl SqliteQueryExecutor {
-    /// [`execute_window`](Self::execute_window), with the rows handed to
-    /// `consumer` in batches instead of returned.
+    /// Run `sql`, handing the rows of each result set to `consumer` in
+    /// batches: at most [`STREAM_BATCH_ROWS`] rows or [`STREAM_BATCH_BYTES`],
+    /// and no row is kept here past its batch. A consumer with a limit of
+    /// its own answers [`Flow::Stop`].
     ///
-    /// The same script splitting, the same limit and offset per result
-    /// set, the same transaction reporting. What differs: no row is kept
-    /// here past its batch (at most [`STREAM_BATCH_ROWS`] rows or
-    /// [`STREAM_BATCH_BYTES`]), so the free-memory guard has nothing to
-    /// guard and is not consulted; a consumer with a limit of its own
-    /// answers [`Flow::Stop`] instead.
+    /// At most `window.limit` rows of each result set are handed over, after
+    /// skipping `window.offset` of them (#933). The cap is applied while
+    /// reading rather than by editing the SQL, as the MySQL executor applies
+    /// it, so it bounds `PRAGMA` output and `RETURNING` rows as well as a
+    /// `SELECT` and cannot break a statement.
     #[tracing::instrument(skip(self, sql, consumer))]
     pub async fn run_window<C>(
         &self,
@@ -308,8 +210,19 @@ impl SqliteQueryExecutor {
     }
 }
 
-/// [`execute_sync`] for a consumer: every statement in order, the first
-/// failure ends the run and carries what completed before it.
+/// Run every statement of `sql`, in order, one result per statement (#928).
+///
+/// `Connection::prepare` compiles only the first statement of its input and
+/// ignores the rest, so a script used to run its first statement and report
+/// success. The script is split as SQLite itself would split it (see
+/// [`crate::split`]), and each statement is prepared only after the one
+/// before it ran, so a script can use the table it has just created.
+///
+/// The first failure stops the run. It comes back with the failing
+/// statement's index and what the statements before it returned, as the
+/// MySQL executor reports it, and those earlier statements stay done: SQLite
+/// is in autocommit unless the script opened a transaction. Whether one is
+/// open after the failure rides along (#935).
 fn stream_sync<C: RowConsumer>(
     conn: &crate::connection::SqliteConnection,
     sql: &str,
@@ -338,8 +251,17 @@ fn stream_sync<C: RowConsumer>(
     Ok(results)
 }
 
-/// [`execute_one`] for a consumer. Leaves the consumer between result sets
-/// whether it succeeds or fails.
+/// Run one statement, handing its rows to the consumer. Leaves the consumer
+/// between result sets whether it succeeds or fails.
+///
+/// Whether there are rows to read is the prepared statement's column count,
+/// not the leading keyword: `INSERT ... RETURNING` has rows, a SELECT behind a
+/// comment is still a SELECT, and `PRAGMA foreign_keys = ON` has none.
+///
+/// Rows past the window are not read at all: stepping stops there, so a
+/// capped `SELECT` on a large table never visits the rest. A `RETURNING`
+/// statement has made all of its changes by its first step, so stopping early
+/// does not cut its writes short.
 fn stream_one<C: RowConsumer>(
     db: &rusqlite::Connection,
     index: usize,
@@ -359,6 +281,9 @@ fn stream_one<C: RowConsumer>(
         })
         .collect();
 
+    // `changes()` keeps the count of the last INSERT, UPDATE or DELETE, so a
+    // CREATE TABLE after an INSERT would report the INSERT's rows. The total
+    // only moves when this statement changed something.
     let total_before = db.total_changes();
     let mut rows_read: u64 = 0;
     let mut truncation = None;
@@ -425,7 +350,8 @@ fn read_rows<C: RowConsumer>(
             skipped += 1;
             continue;
         }
-        // Set only once a row was actually withheld, as `execute_one` does.
+        // Set only once a row was actually withheld, so a result exactly
+        // `limit` rows long is not called truncated.
         if window.limit.is_some_and(|max| taken >= max) {
             truncation = Some(StreamTruncation::RowLimit);
             break;
@@ -453,201 +379,6 @@ fn read_rows<C: RowConsumer>(
     Ok((taken, truncation))
 }
 
-/// Run every statement of `sql`, in order, one result per statement (#928).
-///
-/// `Connection::prepare` compiles only the first statement of its input and
-/// ignores the rest, so a script used to run its first statement and report
-/// success. The script is split as SQLite itself would split it (see
-/// [`crate::split`]), and each statement is prepared only after the one
-/// before it ran, so a script can use the table it has just created.
-///
-/// The first failure stops the run. It comes back tagged with the failing
-/// statement's index and what the statements before it returned, as the MySQL
-/// executor reports it, and those earlier statements stay done: SQLite is in
-/// autocommit unless the script opened a transaction. Whether one is open
-/// after the failure rides along on the error (#935).
-///
-/// A result cut short by the memory guard ends the run: the statements after
-/// it are not started, as the MySQL executor stops reading its batch.
-fn execute_sync(
-    conn: &crate::connection::SqliteConnection,
-    sql: &str,
-    window: FetchWindow,
-    guard: &mut MemoryGuard,
-) -> Result<Vec<SqliteQueryResult>, SqliteError> {
-    let db = conn
-        .db
-        .lock()
-        .map_err(|e| SqliteError::Query(e.to_string()))?;
-
-    let mut results = Vec::new();
-    for (index, statement) in crate::split::split_statements(sql).iter().enumerate() {
-        match execute_one(&db, index, statement, window, guard) {
-            Ok(result) => {
-                let out_of_memory =
-                    result.truncation_reason == Some(SqliteTruncationReason::MemoryGuard);
-                results.push(result);
-                if out_of_memory {
-                    break;
-                }
-            }
-            Err(source) => {
-                return Err(SqliteError::AtStatement {
-                    index,
-                    source: Box::new(source),
-                    completed: results,
-                    in_transaction: !db.is_autocommit(),
-                })
-            }
-        }
-    }
-    Ok(results)
-}
-
-/// Run one statement and collect what it returned.
-///
-/// Whether there are rows to read is the prepared statement's column count,
-/// not the leading keyword: `INSERT ... RETURNING` has rows, a SELECT behind a
-/// comment is still a SELECT, and `PRAGMA foreign_keys = ON` has none.
-///
-/// Rows past the window are not read at all: stepping stops there, so a
-/// capped `SELECT` on a large table never visits the rest. A `RETURNING`
-/// statement has made all of its changes by its first step, so stopping early
-/// does not cut its writes short.
-fn execute_one(
-    db: &rusqlite::Connection,
-    index: usize,
-    statement: &crate::split::Statement<'_>,
-    window: FetchWindow,
-    guard: &mut MemoryGuard,
-) -> Result<SqliteQueryResult, SqliteError> {
-    let start = std::time::Instant::now();
-    let mut stmt = db.prepare(statement.text)?;
-    let col_count = stmt.column_count();
-    let columns: Vec<SqliteColumnMeta> = (0..col_count)
-        .map(|i| SqliteColumnMeta {
-            name: stmt.column_name(i).unwrap_or("?").to_string(),
-            data_type: "TEXT".to_string(),
-            nullable: true,
-            is_primary_key: false,
-        })
-        .collect();
-
-    // `changes()` keeps the count of the last INSERT, UPDATE or DELETE, so a
-    // CREATE TABLE after an INSERT would report the INSERT's rows. The total
-    // only moves when this statement changed something.
-    let total_before = db.total_changes();
-    let mut rows: Vec<Vec<serde_json::Value>> = Vec::new();
-    let mut truncation = None;
-    if col_count > 0 {
-        let mut cursor = stmt.query([])?;
-        let mut skipped: u64 = 0;
-        while let Some(row) = cursor.next()? {
-            if window.offset.is_some_and(|skip| skipped < skip) {
-                skipped += 1;
-                continue;
-            }
-            // Set only once a row was actually withheld, so a result exactly
-            // `limit` rows long is not called truncated.
-            if window.limit.is_some_and(|max| rows.len() as u64 >= max) {
-                truncation = Some(SqliteTruncationReason::RowLimit);
-                break;
-            }
-            if !rows.is_empty() && rows.len().is_multiple_of(MEMORY_CHECK_EVERY) && !guard.check() {
-                tracing::warn!(
-                    rows_accumulated = rows.len(),
-                    "Memory limit reached, stopping SQLite fetch"
-                );
-                truncation = Some(SqliteTruncationReason::MemoryGuard);
-                break;
-            }
-            rows.push(
-                (0..col_count)
-                    .map(|i| match row.get_ref(i) {
-                        Ok(v) => to_json_value(&v),
-                        Err(_) => serde_json::Value::Null,
-                    })
-                    .collect(),
-            );
-        }
-    } else {
-        stmt.execute([])?;
-    }
-    let rows_affected = if db.total_changes() == total_before {
-        0
-    } else {
-        db.changes()
-    };
-
-    Ok(SqliteQueryResult {
-        query_id: uuid::Uuid::new_v4().to_string(),
-        statement_index: index,
-        sql: statement.display.to_string(),
-        columns,
-        rows,
-        rows_affected,
-        execution_time_ms: start.elapsed().as_millis() as u64,
-        warnings: vec![],
-        rows_truncated: truncation.is_some(),
-        truncation_reason: truncation,
-        in_transaction: !db.is_autocommit(),
-    })
-}
-
-/// Watches system-wide free memory during a fetch, as `mas_core`'s guard
-/// does, so a huge result stops before it takes the app down.
-struct MemoryGuard {
-    /// None when the platform's memory information could not be opened. The
-    /// guard is a safety net, so losing it should not stop every query.
-    sys: Option<sysinfo::System>,
-    floor_mb: u64,
-}
-
-impl MemoryGuard {
-    fn new(floor_mb: u64) -> Self {
-        Self {
-            sys: sysinfo::System::new()
-                .inspect_err(|e| {
-                    tracing::warn!(error = %e, "Could not read system memory; large fetches are unguarded");
-                })
-                .ok(),
-            floor_mb,
-        }
-    }
-
-    /// True while free memory is at or above the floor.
-    fn check(&mut self) -> bool {
-        let Some(sys) = self.sys.as_mut() else {
-            return true;
-        };
-        sys.refresh_memory();
-        let available_mb = sys.available_memory() / 1024 / 1024;
-        if available_mb < self.floor_mb {
-            tracing::warn!(
-                available_mb,
-                floor_mb = self.floor_mb,
-                "System memory critically low"
-            );
-            return false;
-        }
-        true
-    }
-}
-
-fn to_json_value(v: &rusqlite::types::ValueRef) -> serde_json::Value {
-    match v {
-        rusqlite::types::ValueRef::Null => serde_json::Value::Null,
-        rusqlite::types::ValueRef::Integer(i) => serde_json::json!(i),
-        rusqlite::types::ValueRef::Real(f) => serde_json::json!(f),
-        rusqlite::types::ValueRef::Text(s) => {
-            serde_json::Value::String(String::from_utf8_lossy(s).to_string())
-        }
-        rusqlite::types::ValueRef::Blob(b) => {
-            serde_json::Value::String(format!("<blob {} bytes>", b.len()))
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -661,22 +392,22 @@ mod tests {
         }
     }
 
-    /// Run a script uncapped, with a guard that never trips.
-    fn run(conn: &SqliteConnection, sql: &str) -> Result<Vec<SqliteQueryResult>, SqliteError> {
-        execute_sync(conn, sql, FetchWindow::default(), &mut MemoryGuard::new(0))
+    /// Run a script uncapped, keeping every row.
+    fn run(conn: &SqliteConnection, sql: &str) -> Streamed {
+        stream(conn, sql, FetchWindow::default())
     }
 
-    fn windowed(
-        conn: &SqliteConnection,
-        sql: &str,
-        limit: u64,
-        offset: u64,
-    ) -> Vec<SqliteQueryResult> {
+    fn windowed(conn: &SqliteConnection, sql: &str, limit: u64, offset: u64) -> Vec<Kept> {
         let window = FetchWindow {
             limit: Some(limit),
             offset: Some(offset),
         };
-        execute_sync(conn, sql, window, &mut MemoryGuard::new(0)).expect("runs")
+        stream(conn, sql, window).expect("runs")
+    }
+
+    /// The rows a statement handed over; none for one without columns.
+    fn rows(result: &Kept) -> &[Vec<SqliteValue>] {
+        result.output.as_deref().unwrap_or_default()
     }
 
     /// A table `t` holding 1..=n.
@@ -697,13 +428,8 @@ mod tests {
         let conn = memory();
         numbers(&conn, 50);
         let results = windowed(&conn, "SELECT x FROM t ORDER BY x", 10, 0);
-        assert_eq!(results[0].rows.len(), 10);
-        assert_eq!(results[0].rows[9], vec![serde_json::json!(10)]);
-        assert!(results[0].rows_truncated);
-        assert_eq!(
-            results[0].truncation_reason,
-            Some(SqliteTruncationReason::RowLimit)
-        );
+        assert_eq!(integers(rows(&results[0])), (1..=10).collect::<Vec<i64>>());
+        assert_eq!(results[0].truncation, Some(StreamTruncation::RowLimit));
     }
 
     #[test]
@@ -711,9 +437,8 @@ mod tests {
         let conn = memory();
         numbers(&conn, 10);
         let results = windowed(&conn, "SELECT x FROM t", 10, 0);
-        assert_eq!(results[0].rows.len(), 10);
-        assert!(!results[0].rows_truncated);
-        assert_eq!(results[0].truncation_reason, None);
+        assert_eq!(rows(&results[0]).len(), 10);
+        assert_eq!(results[0].truncation, None);
     }
 
     #[test]
@@ -724,7 +449,7 @@ mod tests {
         assert_eq!(results.len(), 2);
         assert!(results
             .iter()
-            .all(|r| r.rows.len() == 5 && r.rows_truncated));
+            .all(|r| rows(r).len() == 5 && r.truncation == Some(StreamTruncation::RowLimit)));
     }
 
     #[test]
@@ -732,12 +457,8 @@ mod tests {
         let conn = memory();
         numbers(&conn, 25);
         let results = windowed(&conn, "SELECT x FROM t ORDER BY x", 10, 20);
-        let page: Vec<_> = results[0].rows.iter().map(|r| r[0].clone()).collect();
-        assert_eq!(
-            page,
-            (21..=25).map(|x| serde_json::json!(x)).collect::<Vec<_>>()
-        );
-        assert!(!results[0].rows_truncated);
+        assert_eq!(integers(rows(&results[0])), [21, 22, 23, 24, 25]);
+        assert_eq!(results[0].truncation, None);
     }
 
     #[test]
@@ -750,32 +471,10 @@ mod tests {
             2,
             0,
         );
-        assert_eq!(results[0].rows.len(), 2);
-        assert!(results[0].rows_truncated);
+        assert_eq!(rows(&results[0]).len(), 2);
+        assert_eq!(results[0].truncation, Some(StreamTruncation::RowLimit));
         let count = run(&conn, "SELECT COUNT(*) FROM t").expect("counts");
-        assert_eq!(count[0].rows[0], vec![serde_json::json!(5)]);
-    }
-
-    #[test]
-    fn low_memory_stops_the_fetch_and_the_run() {
-        let conn = memory();
-        numbers(&conn, 2500);
-        // A floor no machine has free trips the guard on its first check.
-        let results = execute_sync(
-            &conn,
-            "SELECT x FROM t; CREATE TABLE never(y)",
-            FetchWindow::default(),
-            &mut MemoryGuard::new(u64::MAX),
-        )
-        .expect("runs");
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].rows.len(), MEMORY_CHECK_EVERY);
-        assert_eq!(
-            results[0].truncation_reason,
-            Some(SqliteTruncationReason::MemoryGuard)
-        );
-        assert!(results[0].rows_truncated);
-        assert_eq!(tables(&conn), ["t"]);
+        assert_eq!(integers(rows(&count[0])), [5]);
     }
 
     #[test]
@@ -793,9 +492,11 @@ mod tests {
     #[test]
     fn a_failure_says_whether_a_transaction_is_still_open() {
         let conn = memory();
-        let in_transaction = |sql: &str| match run(&conn, sql).expect_err("fails") {
-            SqliteError::AtStatement { in_transaction, .. } => in_transaction,
-            other => panic!("expected a statement-tagged error, got {other:?}"),
+        let in_transaction = |sql: &str| {
+            run(&conn, sql)
+                .expect_err("fails")
+                .in_transaction
+                .expect("the run started")
         };
         // BEGIN ran, the failure after it did not end the transaction.
         assert!(in_transaction("BEGIN; SELECT * FROM missing"));
@@ -853,8 +554,9 @@ mod tests {
         }
     }
 
-    type Streamed =
-        Result<Vec<StreamedResult<Vec<Vec<SqliteValue>>>>, StreamFailure<Vec<Vec<SqliteValue>>>>;
+    /// One statement of a run whose consumer kept every row.
+    type Kept = StreamedResult<Vec<Vec<SqliteValue>>>;
+    type Streamed = Result<Vec<Kept>, StreamFailure<Vec<Vec<SqliteValue>>>>;
 
     fn stream(conn: &SqliteConnection, sql: &str, window: FetchWindow) -> Streamed {
         stream_sync(conn, sql, window, Collector::default())
@@ -981,7 +683,7 @@ mod tests {
     }
 
     #[test]
-    fn a_streamed_run_applies_the_limit_and_offset_as_a_collected_one_does() {
+    fn a_streamed_run_applies_the_limit_and_offset_to_each_result_set() {
         let conn = memory();
         numbers(&conn, 25);
         let window = |limit, offset| FetchWindow {
@@ -1012,17 +714,6 @@ mod tests {
         let exact = stream(&conn, sql, window(25, 0)).expect("runs");
         assert_eq!(exact[0].truncation, None);
         assert_eq!(exact[0].rows_read, 25);
-
-        // Row for row what `execute_window` returns.
-        let collected = windowed(&conn, sql, 10, 5);
-        let streamed = stream(&conn, sql, window(10, 5)).expect("runs");
-        for (c, s) in collected.iter().zip(&streamed) {
-            assert_eq!(c.sql, s.sql);
-            assert_eq!(c.statement_index, s.statement_index);
-            assert_eq!(c.rows_truncated, s.truncation.is_some());
-            let expected: Vec<i64> = c.rows.iter().map(|r| r[0].as_i64().expect("int")).collect();
-            assert_eq!(integers(s.output.as_ref().expect("rows")), expected);
-        }
     }
 
     #[test]
@@ -1199,10 +890,7 @@ mod tests {
         assert_eq!(results.len(), 4);
         assert_eq!(results[1].rows_affected, 2);
         assert_eq!(results[2].columns.len(), 1);
-        assert_eq!(
-            results[2].rows,
-            vec![vec![serde_json::json!(1)], vec![serde_json::json!(2)]]
-        );
+        assert_eq!(integers(rows(&results[2])), [1, 2]);
         // The INSERT's count does not leak into the DDL after it.
         assert_eq!(results[3].rows_affected, 0);
     }
@@ -1215,22 +903,12 @@ mod tests {
             "CREATE TABLE a(x); SELECT * FROM missing; CREATE TABLE b(y);",
         )
         .expect_err("the second statement fails");
-        match err {
-            SqliteError::AtStatement {
-                index,
-                source,
-                completed,
-                in_transaction,
-            } => {
-                assert_eq!(index, 1);
-                assert!(!in_transaction);
-                assert!(matches!(*source, SqliteError::Rusqlite(_)));
-                assert!(source.to_string().contains("no such table: missing"));
-                assert_eq!(completed.len(), 1);
-                assert_eq!(completed[0].sql, "CREATE TABLE a(x)");
-            }
-            other => panic!("expected a statement-tagged error, got {other:?}"),
-        }
+        assert_eq!(err.statement_index, Some(1));
+        assert_eq!(err.in_transaction, Some(false));
+        assert!(matches!(err.error, SqliteError::Rusqlite(_)));
+        assert!(err.error.to_string().contains("no such table: missing"));
+        assert_eq!(err.completed.len(), 1);
+        assert_eq!(err.completed[0].sql, "CREATE TABLE a(x)");
         // The first ran, the third never did.
         assert_eq!(tables(&conn), ["a"]);
     }
@@ -1239,10 +917,8 @@ mod tests {
     fn a_failure_in_the_first_statement_is_index_zero() {
         let conn = memory();
         let err = run(&conn, "SELEC 1; SELECT 2").expect_err("fails");
-        assert!(matches!(
-            err,
-            SqliteError::AtStatement { index: 0, ref completed, .. } if completed.is_empty()
-        ));
+        assert_eq!(err.statement_index, Some(0));
+        assert!(err.completed.is_empty());
     }
 
     #[test]
@@ -1263,10 +939,10 @@ mod tests {
         assert_eq!(results.len(), 5);
         assert!(results[2].sql.starts_with("CREATE TRIGGER tr"));
         assert_eq!(
-            results[4].rows,
-            vec![
-                vec![serde_json::json!("one; two")],
-                vec![serde_json::json!(7)]
+            rows(&results[4]),
+            [
+                vec![SqliteValue::Text("one; two".into())],
+                vec![SqliteValue::Integer(7)]
             ]
         );
     }
@@ -1281,10 +957,10 @@ mod tests {
         .expect("runs");
         assert_eq!(results.len(), 3);
         assert_eq!(
-            results[2].rows,
-            vec![
-                vec![serde_json::json!("a;b")],
-                vec![serde_json::json!("c';d")]
+            rows(&results[2]),
+            [
+                vec![SqliteValue::Text("a;b".into())],
+                vec![SqliteValue::Text("c';d".into())]
             ]
         );
     }
@@ -1304,7 +980,7 @@ mod tests {
             "CREATE TABLE t(x); INSERT INTO t VALUES (5) RETURNING x",
         )
         .expect("runs");
-        assert_eq!(results[1].rows, vec![vec![serde_json::json!(5)]]);
+        assert_eq!(integers(rows(&results[1])), [5]);
         assert_eq!(results[1].rows_affected, 1);
     }
 }

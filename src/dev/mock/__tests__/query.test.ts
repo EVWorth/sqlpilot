@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ConnectionInfo, QueryResult_Serialize } from "../../../lib/bindings";
+import type { ConnectionInfo, ResultHandle_Serialize } from "../../../lib/bindings";
 import { call, install, rejection, settle } from "./helpers";
 
 let conn: ConnectionInfo;
 
 const run = (sql: string, session: string | null = null) =>
-  settle(call<QueryResult_Serialize[]>("execute_query", { connectionId: conn.id, sql, database: "shop", session }));
+  settle(call<ResultHandle_Serialize[]>("run_query", { connectionId: conn.id, sql, database: "shop", session }));
 
-describe("execute_query", () => {
+describe("run_query scripts", () => {
   beforeEach(async () => {
     install("?mock=connected");
     vi.useFakeTimers();
@@ -18,9 +18,9 @@ describe("execute_query", () => {
     vi.restoreAllMocks();
   });
 
-  it("carries the statements that ran before a failure as completedResults", async () => {
+  it("carries the statements that ran before a failure as completedHandles", async () => {
     const error = await settle(
-      rejection("execute_query", {
+      rejection("run_query", {
         connectionId: conn.id,
         sql: "SELECT 1; SELECT 2; SELECT * FROM nope",
         database: "shop",
@@ -28,15 +28,15 @@ describe("execute_query", () => {
       }),
     );
     expect(error).toMatchObject({ code: 1146, statementIndex: 2 });
-    const completed = (error as { completedResults?: QueryResult_Serialize[] }).completedResults;
+    const completed = (error as { completedHandles?: ResultHandle_Serialize[] }).completedHandles;
     expect(completed?.map((r) => r.statement_index)).toEqual([0, 1]);
   });
 
-  it("leaves completedResults off when the first statement fails", async () => {
+  it("leaves completedHandles off when the first statement fails", async () => {
     const error = await settle(
-      rejection("execute_query", { connectionId: conn.id, sql: "SELECT * FROM nope", database: "shop", session: null }),
+      rejection("run_query", { connectionId: conn.id, sql: "SELECT * FROM nope", database: "shop", session: null }),
     );
-    expect(error).not.toHaveProperty("completedResults");
+    expect(error).not.toHaveProperty("completedHandles");
   });
 
   it("reports a tab session's transaction state on the last result only", async () => {
@@ -50,7 +50,7 @@ describe("execute_query", () => {
 
   it("reports a tab session's transaction state on a failure too", async () => {
     const failed = (sql: string, session: string | null) =>
-      settle(rejection("execute_query", { connectionId: conn.id, sql, database: "shop", session }));
+      settle(rejection("run_query", { connectionId: conn.id, sql, database: "shop", session }));
 
     const error = await failed("BEGIN; SELECT * FROM nope", "tab-2");
     expect(error).toMatchObject({ statementIndex: 1, transaction: "open" });

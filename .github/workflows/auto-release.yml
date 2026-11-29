@@ -132,6 +132,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write # push dev
+      actions: write # start release-pr.yml, below
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -152,3 +153,12 @@ jobs:
           git merge --no-edit origin/main
           git -c core.hooksPath=/dev/null push \
             "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:dev
+
+      # A push made with the workflow's own token starts no other workflow,
+      # so release-pr.yml never saw the push above and the release PR kept
+      # offering the version just released (#1006 after v1.7.0). A dispatch
+      # is the one trigger that token may start.
+      - name: Refresh the release PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run release-pr.yml --repo "$GITHUB_REPOSITORY" --ref dev

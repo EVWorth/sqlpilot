@@ -91,7 +91,7 @@ describe("connection scenarios", () => {
       const conn = await settle(call<ConnectionInfo>("connect", { profileId: "profile-prod-rw" }));
       expect(conn.environment).toBe("production");
       const sql = "UPDATE orders SET status = 'paid' WHERE id = 3";
-      const results = await settle(call<unknown[]>("execute_query", { connectionId: conn.id, sql }));
+      const results = await settle(call<unknown[]>("run_query", { connectionId: conn.id, sql }));
       expect(results).toHaveLength(1);
       const agents = await settle(call<{ connectionId: string; readOnly: boolean }[]>("list_agent_connections"));
       expect(agents.find((a) => a.connectionId === "profile-prod-rw")).toMatchObject({ readOnly: false });
@@ -123,7 +123,7 @@ describe("connection scenarios", () => {
       const conn = await call<ConnectionInfo>("connect", { profileId: "profile-local" });
       await vi.advanceTimersByTimeAsync(LOST_AFTER_MS);
 
-      expect(await rejection("execute_query", { connectionId: conn.id, sql: "SELECT 1" })).toMatchObject({
+      expect(await rejection("run_query", { connectionId: conn.id, sql: "SELECT 1" })).toMatchObject({
         code: 2013,
         sqlState: "HY000",
       });

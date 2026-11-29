@@ -16,12 +16,14 @@ vi.mock("../../../stores/connectionStore", () => ({
 }));
 
 vi.mock("../../../lib/tauri-api", () => ({
-  api: {
-    executeQuery: vi.fn(),
-  },
+  api: {},
 }));
 
-import { api } from "../../../lib/tauri-api";
+// What `runStatement` runs through: the store run and the read back, tested
+// in `stored-rows.test.ts`. It takes the arguments `api.executeQuery` took.
+vi.mock("../../../lib/stored-rows", () => ({ runReadingRows: vi.fn() }));
+
+import { runReadingRows } from "../../../lib/stored-rows";
 
 const mockProps = {
   isOpen: true,
@@ -116,8 +118,8 @@ describe("CreateUserDialog", () => {
     expect(btn.closest("button")?.disabled).toBe(false);
   });
 
-  it("calls executeQuery with CREATE USER SQL on submit", async () => {
-    vi.mocked(api.executeQuery).mockResolvedValue([]);
+  it("runs the CREATE USER SQL on submit", async () => {
+    vi.mocked(runReadingRows).mockResolvedValue([]);
 
     render(<CreateUserDialog {...mockProps} />);
     fireEvent.change(screen.getByPlaceholderText("e.g. app_user"), {
@@ -134,7 +136,7 @@ describe("CreateUserDialog", () => {
       fireEvent.click(buttons[buttons.length - 1]);
     });
 
-    expect(api.executeQuery).toHaveBeenCalledWith(
+    expect(runReadingRows).toHaveBeenCalledWith(
       "conn-1",
       expect.stringContaining("CREATE USER 'newuser'"),
       // runStatement passes the database through (#586) and a row limit;
@@ -147,7 +149,7 @@ describe("CreateUserDialog", () => {
   });
 
   it("shows error on creation failure", async () => {
-    vi.mocked(api.executeQuery).mockRejectedValue("User already exists");
+    vi.mocked(runReadingRows).mockRejectedValue("User already exists");
 
     render(<CreateUserDialog {...mockProps} />);
     fireEvent.change(screen.getByPlaceholderText("e.g. app_user"), {
@@ -168,7 +170,7 @@ describe("CreateUserDialog", () => {
   });
 
   it("includes max connections in SQL when provided", async () => {
-    vi.mocked(api.executeQuery).mockResolvedValue([]);
+    vi.mocked(runReadingRows).mockResolvedValue([]);
 
     render(<CreateUserDialog {...mockProps} />);
     fireEvent.change(screen.getByPlaceholderText("e.g. app_user"), {
@@ -188,7 +190,7 @@ describe("CreateUserDialog", () => {
       fireEvent.click(buttons[buttons.length - 1]);
     });
 
-    expect(api.executeQuery).toHaveBeenCalledWith(
+    expect(runReadingRows).toHaveBeenCalledWith(
       "conn-1",
       expect.stringContaining("MAX_USER_CONNECTIONS 10"),
       // runStatement passes the database through (#586) and a row limit;
@@ -199,7 +201,7 @@ describe("CreateUserDialog", () => {
   });
 
   it("includes ACCOUNT LOCK when checkbox is checked", async () => {
-    vi.mocked(api.executeQuery).mockResolvedValue([]);
+    vi.mocked(runReadingRows).mockResolvedValue([]);
 
     render(<CreateUserDialog {...mockProps} />);
     fireEvent.change(screen.getByPlaceholderText("e.g. app_user"), {
@@ -218,7 +220,7 @@ describe("CreateUserDialog", () => {
       fireEvent.click(buttons[buttons.length - 1]);
     });
 
-    expect(api.executeQuery).toHaveBeenCalledWith(
+    expect(runReadingRows).toHaveBeenCalledWith(
       "conn-1",
       expect.stringContaining("ACCOUNT LOCK"),
       // runStatement passes the database through (#586) and a row limit;
@@ -235,7 +237,7 @@ describe("CreateUserDialog", () => {
   });
   /** Fill the form enough to be valid and press Create. */
   async function submit() {
-    vi.mocked(api.executeQuery).mockResolvedValue([]);
+    vi.mocked(runReadingRows).mockResolvedValue([]);
     render(<CreateUserDialog {...mockProps} />);
     fireEvent.change(screen.getByPlaceholderText("e.g. app_user"), {
       target: { value: "newuser" },
@@ -270,7 +272,7 @@ describe("CreateUserDialog", () => {
       await waitFor(() => {
         expect(useProductionGuardStore.getState().pending).not.toBeNull();
       });
-      expect(api.executeQuery).not.toHaveBeenCalled();
+      expect(runReadingRows).not.toHaveBeenCalled();
     });
 
     it("runs nothing when the user declines", async () => {
@@ -280,7 +282,7 @@ describe("CreateUserDialog", () => {
       useProductionGuardStore.getState().answer(false);
 
       await waitFor(() => expect(useProductionGuardStore.getState().pending).toBeNull());
-      expect(api.executeQuery).not.toHaveBeenCalled();
+      expect(runReadingRows).not.toHaveBeenCalled();
     });
 
     it("runs once the user confirms", async () => {
@@ -289,7 +291,7 @@ describe("CreateUserDialog", () => {
 
       useProductionGuardStore.getState().answer(true);
 
-      await waitFor(() => expect(api.executeQuery).toHaveBeenCalled());
+      await waitFor(() => expect(runReadingRows).toHaveBeenCalled());
     });
 
     it("does not ask on a connection that is not production", async () => {
@@ -297,7 +299,7 @@ describe("CreateUserDialog", () => {
 
       await submit();
 
-      await waitFor(() => expect(api.executeQuery).toHaveBeenCalled());
+      await waitFor(() => expect(runReadingRows).toHaveBeenCalled());
       expect(useProductionGuardStore.getState().pending).toBeNull();
     });
   });

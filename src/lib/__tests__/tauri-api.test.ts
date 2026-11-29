@@ -128,33 +128,6 @@ describe("api (Tauri available)", () => {
 
   // -- Queries -------------------------------------------------------------
 
-  it("executeQuery calls invoke with all args", async () => {
-    invokeMock.mockResolvedValue([queryResult]);
-    const result = await api.executeQuery("conn-1", "SELECT 1", "mydb", 100, 200, "tab-3");
-    expect(invokeMock).toHaveBeenCalledWith("execute_query", {
-      connectionId: "conn-1",
-      sql: "SELECT 1",
-      database: "mydb",
-      limit: 100,
-      offset: 200,
-      session: "tab-3",
-    });
-    expect(result).toEqual([queryResult]);
-  });
-
-  it("executeQuery omits undefined optional args", async () => {
-    invokeMock.mockResolvedValue([queryResult]);
-    await api.executeQuery("conn-1", "SELECT 1");
-    expect(invokeMock).toHaveBeenCalledWith("execute_query", {
-      connectionId: "conn-1",
-      sql: "SELECT 1",
-      database: null,
-      limit: null,
-      offset: null,
-      session: null,
-    });
-  });
-
   // -- Schema --------------------------------------------------------------
 
   it("getDatabases calls invoke with connectionId", async () => {
@@ -399,30 +372,6 @@ describe("api (Tauri available)", () => {
     expect(result).toEqual(["/tmp/a.db", "/tmp/b.db"]);
   });
 
-  it("sqliteExecute calls invoke with connectionId and sql", async () => {
-    const fakeResults = [{ columns: ["id"], rows: [[1]], rows_affected: 0 }];
-    invokeMock.mockResolvedValue(fakeResults);
-    const result = await api.sqliteExecute("conn-1", "SELECT 1");
-    expect(invokeMock).toHaveBeenCalledWith("sqlite_execute", {
-      connectionId: "conn-1",
-      sql: "SELECT 1",
-      limit: null,
-      offset: null,
-    });
-    expect(result).toEqual(fakeResults);
-  });
-
-  it("sqliteExecute passes the row limit and offset (#933)", async () => {
-    invokeMock.mockResolvedValue([]);
-    await api.sqliteExecute("conn-1", "SELECT 1", 100, 200);
-    expect(invokeMock).toHaveBeenCalledWith("sqlite_execute", {
-      connectionId: "conn-1",
-      sql: "SELECT 1",
-      limit: 100,
-      offset: 200,
-    });
-  });
-
   it("sqliteGetTables calls invoke with connectionId", async () => {
     invokeMock.mockResolvedValue([{ name: "users" }]);
     const result = await api.sqliteGetTables("conn-1");
@@ -542,8 +491,8 @@ describe("api (Tauri unavailable)", () => {
 
   it("throws for methods with optional args", async () => {
     await expect(
-      api.executeQuery("conn-1", "SELECT 1", "mydb", 10),
-    ).rejects.toThrow("Tauri not available for command: execute_query");
+      api.runQuery("conn-1", "SELECT 1", "mydb", 10),
+    ).rejects.toThrow("Tauri not available for command: run_query");
   });
 
   it("getAppVersion returns fallback empty string", async () => {
@@ -642,7 +591,7 @@ describe("result store commands", () => {
     expect(error.completedHandles).toBeUndefined();
   });
 
-  it("a failed executeQuery still carries completedResults, and no handles", async () => {
+  it("a failure that carries completedResults keeps them, and no handles", async () => {
     invokeMock.mockRejectedValue({
       message: "nope",
       code: 1146,
@@ -650,7 +599,7 @@ describe("result store commands", () => {
       statementIndex: 1,
       completedResults: [queryResult],
     });
-    const error = await api.executeQuery("conn-1", "SELECT 1; SELECT * FROM nope").catch((e: unknown) => e);
+    const error = await api.runQuery("conn-1", "SELECT 1; SELECT * FROM nope").catch((e: unknown) => e);
     expect(error.completedResults).toEqual([queryResult]);
     expect(error.completedHandles).toBeUndefined();
   });

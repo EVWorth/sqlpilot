@@ -4,6 +4,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { vi } from "vitest";
+import type { ResultHandle_Serialize, WireValue } from "../../../lib/bindings";
 import { installMockBackend } from "..";
 
 /** Install the mock for a URL's query string, e.g. `?mock=connected&fail=connect`. */
@@ -27,6 +28,30 @@ export async function rejection(cmd: string, args: Record<string, unknown> = {})
     return e;
   }
   throw new Error(`${cmd} succeeded; expected it to fail`);
+}
+
+/** A handle with every row of its result, read back from the store. */
+export type WholeResult = ResultHandle_Serialize & { rows: WireValue[][] };
+
+/**
+ * Run SQL through `run_query` (or `sqlite_run_query`) and read every result
+ * back through `result_rows`, for tests that check what a statement
+ * returned. Under fake timers, as `settle` runs them.
+ */
+export async function runWhole(
+  args: Record<string, unknown>,
+  cmd: "run_query" | "sqlite_run_query" = "run_query",
+): Promise<WholeResult[]> {
+  const handles = await settle(call<ResultHandle_Serialize[]>(cmd, args));
+  return Promise.all(handles.map(async (handle) => {
+    const rows: WireValue[][] = [];
+    for (let first = 1; first <= handle.row_count; first += 1000) {
+      const last = Math.min(handle.row_count, first + 999);
+      const rowIds = Array.from({ length: last - first + 1 }, (_, i) => first + i);
+      rows.push(...await call<WireValue[][]>("result_rows", { resultId: handle.result_id, rowIds }));
+    }
+    return { ...handle, rows };
+  }));
 }
 
 /** Await a command under fake timers, running the clock until it settles. */
