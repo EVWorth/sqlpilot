@@ -52,3 +52,6 @@ __screenshots__/
 
 # UI review screenshots (scripts/ui-snapshots.mjs)
 ui-snapshots/
+
+# Subagent worktrees (Claude Code), never committed.
+.claude/worktrees/
