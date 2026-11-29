@@ -19,7 +19,7 @@ regex = "1"
 # so a bump is one edit. Pinned separately in each, a bump that moved one and
 # not the other could not resolve (#736). The seven-day publish-age rule is
 # enforced by .cargo/config.toml (#225), not by this pin.
-rmcp = { version = "=3.10.0", features = ["server", "transport-streamable-http-server"] }
+rmcp = { version = "=3.11.0", features = ["server", "transport-streamable-http-server"] }
 # The result store (mas-core) orders and filters stored results with its own
 # collations and one scalar function, hence `collation` and `functions`.
 # `limits` reads and sets SQLite's run-time limits: the store checks the
@@ -32,7 +32,7 @@ serde_json = "1"
 # RC bump cannot land unreviewed — the API changes between RCs.
 specta = { version = "=2.0.0-rc.25", features = ["derive", "chrono", "uuid", "serde_json"] }
 specta-typescript = "=0.0.12"
-sqlx = { version = "=0.9.0", default-features = false, features = [
+sqlx = { version = "=0.9.1", default-features = false, features = [
   "runtime-tokio",
   "tls-rustls-ring",
   "mysql",
