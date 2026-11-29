@@ -5,7 +5,9 @@
 //!   # Wait for health check, then seed:
 //!   docker exec -i mas-mysql-8 mysql -u root -ptest_root_password < tests/fixtures/sql/seed.sql
 
+mod common;
 use chrono::Utc;
+use common::Collect;
 use mas_core::connection::{self, ConnectionManager, ConnectionStore};
 use mas_core::models::{ConnectionProfile, TruncationReason};
 use mas_core::query::QueryExecutor;
@@ -223,7 +225,7 @@ async fn test_execute_select() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT 1 AS num, 'hello' AS greeting",
             None,
@@ -264,7 +266,7 @@ async fn a_row_limit_does_not_break_show_and_describe() {
         "DESCRIBE users",
         "DESC users",
     ] {
-        let result = executor.execute(&info.id, sql, None, Some(2), None).await;
+        let result = executor.collect(&info.id, sql, None, Some(2), None).await;
         assert!(
             result.is_ok(),
             "`{sql}` with a row limit set should run: {:?}",
@@ -297,7 +299,7 @@ async fn a_row_limit_still_bounds_the_statements_it_should() {
 
     for sql in forms {
         let results = executor
-            .execute(&info.id, sql, None, Some(2), None)
+            .collect(&info.id, sql, None, Some(2), None)
             .await
             .unwrap();
         assert!(
@@ -320,7 +322,7 @@ async fn a_cte_is_bounded_too() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "WITH everyone AS (SELECT * FROM users) SELECT * FROM everyone",
             None,
@@ -344,7 +346,7 @@ async fn a_limit_the_user_wrote_is_not_overridden() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT * FROM users LIMIT 1",
             None,
@@ -374,7 +376,7 @@ async fn a_locking_read_still_runs_under_a_row_limit() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT * FROM users FOR UPDATE",
             None,
@@ -399,7 +401,7 @@ async fn a_trailing_comment_no_longer_swallows_the_limit() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT * FROM users -- everyone",
             None,
@@ -428,7 +430,7 @@ async fn a_limit_inside_a_subquery_does_not_count_as_the_outer_one() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT * FROM (SELECT * FROM users LIMIT 4) AS inner_rows",
             None,
@@ -453,7 +455,7 @@ async fn show_output_is_bounded_too() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(&info.id, "SHOW VARIABLES", None, Some(3), None)
+        .collect(&info.id, "SHOW VARIABLES", None, Some(3), None)
         .await
         .unwrap();
     assert_eq!(results[0].rows.len(), 3);
@@ -472,7 +474,7 @@ async fn a_result_exactly_the_limit_long_is_not_called_truncated() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(&info.id, "SELECT 1 UNION ALL SELECT 2", None, Some(2), None)
+        .collect(&info.id, "SELECT 1 UNION ALL SELECT 2", None, Some(2), None)
         .await
         .unwrap();
     assert_eq!(results[0].rows.len(), 2);
@@ -500,7 +502,7 @@ async fn the_statement_reaches_the_server_as_written() {
     ] {
         assert!(
             executor
-                .execute(&info.id, sql, None, Some(2), None)
+                .collect(&info.id, sql, None, Some(2), None)
                 .await
                 .is_ok(),
             "`{sql}` should run untouched"
@@ -560,7 +562,7 @@ async fn test_composite_foreign_key_keeps_its_column_order() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     executor
-        .execute(
+        .collect(
             &info.id,
             "DROP TABLE IF EXISTS fk_child, fk_parent;\n\
              CREATE TABLE fk_parent (a INT, b INT, PRIMARY KEY (a, b));\n\
@@ -589,7 +591,7 @@ async fn test_composite_foreign_key_keeps_its_column_order() {
     assert_eq!(keys[0].on_delete, "SET NULL");
 
     executor
-        .execute(&info.id, "DROP TABLE fk_child, fk_parent", None, None, None)
+        .collect(&info.id, "DROP TABLE fk_child, fk_parent", None, None, None)
         .await
         .unwrap();
     manager.disconnect(&info.id).await.unwrap();
@@ -641,7 +643,7 @@ async fn a_failed_alter_changes_nothing(profile: ConnectionProfile) {
     let info = manager.connect(&profile).await.unwrap();
 
     executor
-        .execute(
+        .collect(
             &info.id,
             "DROP TABLE IF EXISTS alter_atomicity; CREATE TABLE alter_atomicity (id INT, dup INT)",
             None,
@@ -655,7 +657,7 @@ async fn a_failed_alter_changes_nothing(profile: ConnectionProfile) {
     // cannot succeed. What matters is what the first clause leaves behind.
     let combined =
         "ALTER TABLE `alter_atomicity`\n  ADD COLUMN `ok1` INT,\n  ADD COLUMN `dup` INT;";
-    let result = executor.execute(&info.id, combined, None, None, None).await;
+    let result = executor.collect(&info.id, combined, None, None, None).await;
     assert!(result.is_err(), "the duplicate column should have failed");
 
     assert_eq!(
@@ -665,7 +667,7 @@ async fn a_failed_alter_changes_nothing(profile: ConnectionProfile) {
     );
 
     executor
-        .execute(&info.id, "DROP TABLE alter_atomicity", None, None, None)
+        .collect(&info.id, "DROP TABLE alter_atomicity", None, None, None)
         .await
         .unwrap();
     manager.disconnect(&info.id).await.unwrap();
@@ -694,7 +696,7 @@ async fn test_separate_alters_are_what_left_the_table_half_changed() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     executor
-        .execute(
+        .collect(
             &info.id,
             "DROP TABLE IF EXISTS alter_partial; CREATE TABLE alter_partial (id INT, dup INT)",
             None,
@@ -707,7 +709,7 @@ async fn test_separate_alters_are_what_left_the_table_half_changed() {
     let separate = "ALTER TABLE `alter_partial` ADD COLUMN `ok1` INT;\n\
          ALTER TABLE `alter_partial` ADD COLUMN `dup` INT;";
     assert!(executor
-        .execute(&info.id, separate, None, None, None)
+        .collect(&info.id, separate, None, None, None)
         .await
         .is_err());
 
@@ -718,7 +720,7 @@ async fn test_separate_alters_are_what_left_the_table_half_changed() {
     );
 
     executor
-        .execute(&info.id, "DROP TABLE alter_partial", None, None, None)
+        .collect(&info.id, "DROP TABLE alter_partial", None, None, None)
         .await
         .unwrap();
     manager.disconnect(&info.id).await.unwrap();
@@ -734,7 +736,7 @@ async fn test_ddl_ignores_a_rollback() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     executor
-        .execute(
+        .collect(
             &info.id,
             "DROP TABLE IF EXISTS ddl_rollback; CREATE TABLE ddl_rollback (id INT);\n\
              START TRANSACTION;\n\
@@ -754,7 +756,7 @@ async fn test_ddl_ignores_a_rollback() {
     );
 
     executor
-        .execute(&info.id, "DROP TABLE ddl_rollback", None, None, None)
+        .collect(&info.id, "DROP TABLE ddl_rollback", None, None, None)
         .await
         .unwrap();
     manager.disconnect(&info.id).await.unwrap();
@@ -785,7 +787,7 @@ async fn designer_ddl_preserves_column_modifiers(profile: ConnectionProfile) {
          );\n\
          INSERT INTO ddl_roundtrip (big, s) VALUES (4000000000, 'x');";
     executor
-        .execute(&info.id, setup, None, None, None)
+        .collect(&info.id, setup, None, None, None)
         .await
         .unwrap();
 
@@ -794,7 +796,7 @@ async fn designer_ddl_preserves_column_modifiers(profile: ConnectionProfile) {
          ALTER TABLE `ddl_roundtrip` MODIFY COLUMN `s` VARCHAR(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL COMMENT 'edited';\n\
          ALTER TABLE `ddl_roundtrip` MODIFY COLUMN `ts` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'edited';";
     executor
-        .execute(&info.id, altered, None, None, None)
+        .collect(&info.id, altered, None, None, None)
         .await
         .unwrap();
 
@@ -828,7 +830,7 @@ async fn designer_ddl_preserves_column_modifiers(profile: ConnectionProfile) {
 
     // And the value that only fits in an unsigned column is still there.
     let rows = executor
-        .execute(&info.id, "SELECT big FROM ddl_roundtrip", None, None, None)
+        .collect(&info.id, "SELECT big FROM ddl_roundtrip", None, None, None)
         .await
         .unwrap();
     assert_eq!(rows[0].rows.len(), 1);
@@ -839,7 +841,7 @@ async fn designer_ddl_preserves_column_modifiers(profile: ConnectionProfile) {
     );
 
     executor
-        .execute(&info.id, "DROP TABLE ddl_roundtrip", None, None, None)
+        .collect(&info.id, "DROP TABLE ddl_roundtrip", None, None, None)
         .await
         .unwrap();
     manager.disconnect(&info.id).await.unwrap();
@@ -880,7 +882,7 @@ async fn call_returns_the_procedures_rows(profile: ConnectionProfile) {
     let info = manager.connect(&profile).await.unwrap();
 
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "CALL `test_db`.`proc_one_result_set`()",
             None,
@@ -921,7 +923,7 @@ async fn test_call_with_no_result_set_still_reports_a_count() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "CALL `test_db`.`proc_no_result_set`()",
             None,
@@ -947,7 +949,7 @@ async fn test_procedure_batch_attributes_every_set_to_its_statement() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "SET @p_out = NULL;\nCALL `test_db`.`proc_two_result_sets`(@p_out);\nSELECT @p_out AS `p_out`;",
             None,
@@ -998,7 +1000,7 @@ async fn test_select_matching_nothing_is_still_a_result_set() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT 1 AS n FROM (SELECT 1) t WHERE 1 = 0",
             None,
@@ -1022,7 +1024,7 @@ async fn test_plain_batch_keeps_one_statement_index_each() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(&info.id, "SELECT 1 AS a; SELECT 2 AS b", None, None, None)
+        .collect(&info.id, "SELECT 1 AS a; SELECT 2 AS b", None, None, None)
         .await
         .unwrap();
 
@@ -1043,7 +1045,7 @@ async fn test_row_limit_is_reported_as_the_reason() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT 1 AS n UNION ALL SELECT 2 UNION ALL SELECT 3",
             None,
@@ -1071,7 +1073,7 @@ async fn test_result_within_the_limit_has_no_truncation_reason() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT 1 AS n UNION ALL SELECT 2",
             None,
@@ -1096,7 +1098,7 @@ async fn test_execute_select_from_table() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT id, username, email FROM users ORDER BY id",
             None,
@@ -1125,7 +1127,7 @@ async fn test_execute_insert_update_delete() {
 
     // Insert
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "INSERT INTO categories (name, description) VALUES ('Test Category', 'For testing')",
             None,
@@ -1139,7 +1141,7 @@ async fn test_execute_insert_update_delete() {
 
     // Update
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "UPDATE categories SET description = 'Updated' WHERE name = 'Test Category'",
             None,
@@ -1152,7 +1154,7 @@ async fn test_execute_insert_update_delete() {
 
     // Delete
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "DELETE FROM categories WHERE name = 'Test Category'",
             None,
@@ -1174,7 +1176,7 @@ async fn test_execute_multi_statement() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(&info.id, "SELECT 1; SELECT 2; SELECT 3", None, None, None)
+        .collect(&info.id, "SELECT 1; SELECT 2; SELECT 3", None, None, None)
         .await
         .unwrap();
     assert_eq!(
@@ -1195,14 +1197,14 @@ async fn test_execute_show_commands() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(&info.id, "SHOW DATABASES", None, None, None)
+        .collect(&info.id, "SHOW DATABASES", None, None, None)
         .await
         .unwrap();
     assert_eq!(results.len(), 1);
     assert!(!results[0].rows.is_empty());
 
     let results = executor
-        .execute(&info.id, "SHOW TABLES", None, None, None)
+        .collect(&info.id, "SHOW TABLES", None, None, None)
         .await
         .unwrap();
     assert_eq!(results.len(), 1);
@@ -1219,7 +1221,7 @@ async fn test_execute_with_error() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let result = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT * FROM nonexistent_table",
             None,
@@ -1241,10 +1243,10 @@ async fn test_execute_ddl() {
 
     // Create table
     let _ = executor
-        .execute(&info.id, "DROP TABLE IF EXISTS test_temp", None, None, None)
+        .collect(&info.id, "DROP TABLE IF EXISTS test_temp", None, None, None)
         .await;
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "CREATE TABLE test_temp (id INT PRIMARY KEY, name VARCHAR(50))",
             None,
@@ -1257,7 +1259,7 @@ async fn test_execute_ddl() {
 
     // Insert and select
     executor
-        .execute(
+        .collect(
             &info.id,
             "INSERT INTO test_temp VALUES (1, 'test')",
             None,
@@ -1267,14 +1269,14 @@ async fn test_execute_ddl() {
         .await
         .unwrap();
     let results = executor
-        .execute(&info.id, "SELECT * FROM test_temp", None, None, None)
+        .collect(&info.id, "SELECT * FROM test_temp", None, None, None)
         .await
         .unwrap();
     assert_eq!(results[0].rows.len(), 1);
 
     // Clean up
     executor
-        .execute(&info.id, "DROP TABLE test_temp", None, None, None)
+        .collect(&info.id, "DROP TABLE test_temp", None, None, None)
         .await
         .unwrap();
 
@@ -1289,7 +1291,7 @@ async fn test_null_handling() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT NULL AS null_val, 'not null' AS str_val",
             None,
@@ -1317,7 +1319,7 @@ async fn test_data_types() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT * FROM data_types_test WHERE id = 1",
             None,
@@ -1344,7 +1346,7 @@ async fn test_unicode_data() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT id, content_utf8, content_emoji FROM unicode_test",
             None,
@@ -1380,7 +1382,7 @@ async fn test_json_data() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT metadata FROM products WHERE metadata IS NOT NULL LIMIT 1",
             None,
@@ -1598,7 +1600,7 @@ async fn test_export_csv() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT id, username, email FROM users LIMIT 3",
             None,
@@ -1633,7 +1635,7 @@ async fn test_export_json() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT id, username FROM users LIMIT 2",
             None,
@@ -1659,7 +1661,7 @@ async fn test_export_sql_insert() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT id, username FROM users LIMIT 1",
             None,
@@ -1692,7 +1694,7 @@ async fn test_export_markdown() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT id, username FROM users LIMIT 2",
             None,
@@ -1942,7 +1944,7 @@ async fn a_failed_query_keeps_the_driver_error_number() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let err = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT * FROM definitely_not_a_table",
             None,
@@ -1972,7 +1974,7 @@ async fn a_syntax_error_is_distinguishable_from_a_missing_table() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let err = executor
-        .execute(&info.id, "SELECT FROM WHERE", None, None, None)
+        .collect(&info.id, "SELECT FROM WHERE", None, None, None)
         .await
         .unwrap_err();
 
@@ -1993,7 +1995,7 @@ async fn a_multi_statement_run_says_which_statement_failed() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let err = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT 1; SELECT 2; SELECT * FROM definitely_not_a_table",
             None,
@@ -2020,7 +2022,7 @@ async fn a_failed_script_returns_what_ran_before_the_failure() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let err = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT 'first' AS label; SELECT * FROM definitely_not_a_table; SELECT 'never'",
             None,
@@ -2062,7 +2064,7 @@ async fn a_script_failing_at_its_first_statement_returns_no_results() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let err = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT * FROM definitely_not_a_table; SELECT 1",
             None,
@@ -2087,7 +2089,7 @@ async fn each_result_carries_the_statement_it_came_from() {
     let info = manager.connect(&test_profile()).await.unwrap();
 
     let results = executor
-        .execute(&info.id, "SELECT 1 AS a; SELECT 2 AS b", None, None, None)
+        .collect(&info.id, "SELECT 1 AS a; SELECT 2 AS b", None, None, None)
         .await
         .unwrap();
 

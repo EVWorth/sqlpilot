@@ -35,7 +35,6 @@ function handle(rowCount: number, extra: Partial<ResultHandle_Serialize> = {}): 
 const CONN = "conn-1";
 
 let runQuery: ReturnType<typeof vi.spyOn>;
-let executeQuery: ReturnType<typeof vi.spyOn>;
 let release: ReturnType<typeof vi.spyOn>;
 
 /** Store ids freed so far. */
@@ -54,7 +53,6 @@ beforeEach(() => {
   useEditorStore.setState({ tabs: [tab], activeTabId: "tab-1" });
   useResultStore.getState().showTab("tab-1");
   runQuery = vi.spyOn(api, "runQuery").mockImplementation(async () => [handle(3)]);
-  executeQuery = vi.spyOn(api, "executeQuery").mockResolvedValue([]);
   release = vi.spyOn(api, "resultRelease").mockResolvedValue(undefined);
 });
 
@@ -67,7 +65,6 @@ describe("running into the result store", () => {
   it("runs through run_query, and shows a result without rows", async () => {
     await run();
     expect(runQuery).toHaveBeenCalledWith(CONN, "SELECT id FROM t", "app", 1000, undefined, "tab-1");
-    expect(executeQuery).not.toHaveBeenCalled();
     const [result] = useResultStore.getState().results;
     expect(result.rows).toEqual([]);
     expect(result.stored).toEqual({ result_id: "r1", row_count: 3 });

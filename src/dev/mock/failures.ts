@@ -15,10 +15,8 @@ import { state } from "./state";
 
 /** The commands whose error type in `bindings.ts` is `QueryError`. */
 export const QUERY_ERROR_COMMANDS = new Set([
-  "execute_query",
   "run_query",
   "apply_grid_edits",
-  "sqlite_execute",
   "sqlite_run_query",
 ]);
 

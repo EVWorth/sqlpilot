@@ -154,7 +154,13 @@ export const api = {
   listConnections: () => unwrap("list_connections", () => commands.listConnections()),
 
   // Queries
-  executeQuery: (
+  /**
+   * Run SQL and leave the rows in the backend's result store: what comes
+   * back is a handle per statement, read a window at a time with
+   * `resultWindow`. The caller owns the results and frees them with
+   * `resultRelease`, including a failure's `completedHandles`.
+   */
+  runQuery: (
     connectionId: string,
     sql: string,
     database?: string,
@@ -164,34 +170,6 @@ export const api = {
      * The editor tab running this, so it lands on the tab's own server
      * session (#731). Leave it out for anything that is not an editor tab.
      */
-    session?: string,
-  ) =>
-    unwrap(
-      "execute_query",
-      () =>
-        commands.executeQuery(
-          connectionId,
-          sql,
-          orNull(database),
-          orNull(limit),
-          orNull(offset),
-          orNull(session),
-        ),
-    ),
-
-  /**
-   * Run like `executeQuery`, but leave the rows in the backend's result
-   * store: what comes back is a handle per statement, read a window at a
-   * time with `resultWindow`. The caller owns the results and frees them with
-   * `resultRelease`, including a failure's `completedHandles`.
-   */
-  runQuery: (
-    connectionId: string,
-    sql: string,
-    database?: string,
-    limit?: number,
-    offset?: number,
-    /** The editor tab running this, as for `executeQuery`. */
     session?: string,
   ) =>
     unwrap(
@@ -287,7 +265,7 @@ export const api = {
   historyExport: (query: HistoryQuery, format: HistoryExportFormat) =>
     unwrap("history_export", () => commands.historyExport(query, format)),
 
-  // EXPLAIN goes through its own command rather than executeQuery: ANALYZE runs
+  // EXPLAIN goes through its own command rather than runQuery: ANALYZE runs
   // the statement it measures, so the decision to downgrade a write to a plain
   // EXPLAIN lives behind the IPC boundary.
   /** What the health checker last saw for a connection (#276). */
@@ -489,18 +467,12 @@ export const api = {
 
   sqliteList: () => unwrap("sqlite_list", () => commands.sqliteList()),
 
-  // The row limit and page offset, as `executeQuery` takes them (#933).
-  sqliteExecute: (connectionId: string, sql: string, limit?: number, offset?: number) =>
-    unwrap(
-      "sqlite_execute",
-      () => commands.sqliteExecute(connectionId, sql, orNull(limit), orNull(offset)),
-    ),
-
   /**
-   * Run like `sqliteExecute`, but leave the rows in the backend's result
+   * Run a script on a SQLite file and leave the rows in the backend's result
    * store, as `runQuery` does: a handle per statement, read with the
    * `result*` methods and freed with `resultRelease`, including a failure's
-   * `completedHandles`.
+   * `completedHandles`. The row limit and page offset apply to each result
+   * set (#933).
    */
   sqliteRunQuery: (connectionId: string, sql: string, limit?: number, offset?: number) =>
     unwrap(

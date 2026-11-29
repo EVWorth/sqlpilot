@@ -43,11 +43,11 @@ import { createTableDdl, eventDdl, schemaHandlers } from "./schema";
 // ---------------------------------------------------------------- limits
 
 /**
- * Where the memory guard stops a fetch nobody limited. The real floor is
- * free RAM, not a row count; a fixed number is what makes the "memory"
- * banner reachable with `SELECT * FROM analytics.events`.
+ * Where the result store fills on a fetch nobody limited. The real budget is
+ * bytes on disk, not a row count; a fixed number is what makes the "store
+ * full" banner reachable with `SELECT * FROM analytics.events`.
  */
-const MEMORY_GUARD_ROWS = 20_000;
+const STORE_FULL_ROWS = 20_000;
 /** Rows GROUP BY and the aggregates look at; counts are scaled up from it. */
 const SAMPLE_ROWS = 5_000;
 const MAX_SLEEP_MS = 5_000;
@@ -556,9 +556,9 @@ async function select(stmt: string, clean: string, ctx: Ctx, win: RowWindow): Pr
   if (win.limit !== null && remaining > win.limit) {
     take = win.limit;
     reason = "row_limit";
-  } else if (remaining > MEMORY_GUARD_ROWS) {
-    take = MEMORY_GUARD_ROWS;
-    reason = "memory_guard";
+  } else if (remaining > STORE_FULL_ROWS) {
+    take = STORE_FULL_ROWS;
+    reason = "store_full";
   }
 
   const rowIdx = indexes ?? Array.from({ length: take }, (_, k) => sqlOffset + skip + k);
@@ -1068,8 +1068,8 @@ function exportText(r: QueryResult_Deserialize, format: string, tableName: strin
 // ---------------------------------------------------------------- handlers
 
 /**
- * Run a script, one result per statement. What `execute_query` returns whole
- * and `run_query` leaves in the result store.
+ * Run a script, one result per statement: what `run_query` leaves in the
+ * result store.
  */
 async function runScript(args: Args): Promise<QueryResult_Serialize[]> {
   const { ctx, readOnly } = contextFor(args.connectionId, args.database);
@@ -1120,8 +1120,6 @@ async function runScript(args: Args): Promise<QueryResult_Serialize[]> {
 }
 
 export const queryHandlers: Handlers = {
-  execute_query: runScript,
-
   run_query: async (args): Promise<ResultHandle_Serialize[]> => {
     try {
       return (await runScript(args)).map(storeResult);

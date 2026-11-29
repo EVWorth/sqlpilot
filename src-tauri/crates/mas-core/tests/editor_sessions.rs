@@ -1,4 +1,6 @@
+mod common;
 use chrono::Utc;
+use common::Collect;
 use mas_core::connection::{ConnectionManager, Route};
 use mas_core::models::{ConnectionProfile, SqlValue};
 use mas_core::query::{explain_in, CancelScope, ExplainFormat, QueryExecutor, TransactionState};
@@ -61,7 +63,7 @@ async fn run(
     sql: &str,
 ) -> Result<Vec<mas_core::models::QueryResult>, mas_core::error::CoreError> {
     executor
-        .execute_in_session(
+        .collect_in_session(
             tab,
             id.to_string(),
             sql.to_string(),
@@ -87,7 +89,7 @@ fn scalar(results: &[mas_core::models::QueryResult]) -> String {
 /// A table of its own per test, so tests can run side by side.
 async fn fresh_table(executor: &QueryExecutor, id: &str, name: &str) {
     executor
-        .execute(
+        .collect(
             id,
             &format!("DROP TABLE IF EXISTS {name}; CREATE TABLE {name} (id INT PRIMARY KEY)"),
             Some("test_db".to_string()),
@@ -100,7 +102,7 @@ async fn fresh_table(executor: &QueryExecutor, id: &str, name: &str) {
 
 async fn count_rows(executor: &QueryExecutor, id: &str, table: &str) -> String {
     let results = executor
-        .execute(
+        .collect(
             id,
             &format!("SELECT COUNT(*) FROM {table}"),
             Some("test_db".to_string()),
@@ -230,7 +232,7 @@ async fn closing_a_tab_rolls_back_what_it_left_open() {
     // The row lock is released too, which is what makes this insert succeed
     // rather than wait.
     executor
-        .execute(
+        .collect(
             &id,
             "INSERT INTO session_tx_close VALUES (1)",
             Some("test_db".to_string()),
@@ -411,7 +413,7 @@ async fn a_session_less_cancel_leaves_a_tab_running() {
         let id = id.clone();
         tokio::spawn(async move {
             executor
-                .execute(
+                .collect(
                     &id,
                     "SELECT SLEEP(20)",
                     Some("test_db".to_string()),
@@ -543,7 +545,7 @@ async fn the_transaction_state_follows_what_the_sql_cannot_show() {
 
     manager.close_session(&id, tab).await;
     executor
-        .execute(
+        .collect(
             &id,
             "DROP TABLE IF EXISTS tx_state_probe, tx_state_probe_2",
             Some("test_db".to_string()),
@@ -560,7 +562,7 @@ async fn a_run_off_a_session_reports_no_transaction_state() {
     let (_manager, executor, id) = connect(5).await;
 
     let results = executor
-        .execute(
+        .collect(
             &id,
             "BEGIN; SELECT 1",
             Some("test_db".to_string()),
@@ -653,7 +655,7 @@ async fn a_failed_run_off_a_session_reports_no_transaction_state() {
     let (_manager, executor, id) = connect(5).await;
 
     let err = executor
-        .execute(
+        .collect(
             &id,
             "BEGIN; SELECT * FROM definitely_not_a_table",
             Some("test_db".to_string()),

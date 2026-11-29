@@ -13,8 +13,8 @@ import type {
   ResultHandle_Serialize,
   SqliteColumnInfo,
   SqliteIndexInfo,
-  SqliteQueryResult,
   SqliteTableInfo,
+  TruncationReason,
 } from "../../../lib/bindings";
 import { splitSqliteStatements } from "../../../lib/sqlite-split";
 import { isoDate, rand } from "../dataset";
@@ -23,6 +23,24 @@ import { newId } from "../state";
 import { storeResult } from "./results";
 
 type Value = string | number | null;
+
+/**
+ * One statement's result before it goes to the result store: what the
+ * backend reads of a statement, with its rows.
+ */
+interface SqliteQueryResult {
+  query_id: string;
+  statement_index: number;
+  sql: string;
+  columns: QueryResult["columns"];
+  rows: unknown[][];
+  rows_affected: number;
+  execution_time_ms: number;
+  warnings: string[];
+  rows_truncated: boolean;
+  truncation_reason: TruncationReason | null;
+  in_transaction: boolean;
+}
 
 interface FakeTable {
   name: string;
@@ -232,7 +250,7 @@ function result(index: number, sql: string, columns: string[], rows: Value[][], 
     warnings: [],
     rows_truncated: false,
     truncation_reason: null,
-    // Set by `sqlite_execute` from the connection, after each statement.
+    // Set by `runScript` from the connection, after each statement.
     in_transaction: false,
   };
 }
@@ -320,8 +338,8 @@ const shared = ({ in_transaction, ...r }: SqliteQueryResult): QueryResult => ({
 const storedHandle = (r: QueryResult): ResultHandle_Serialize => ({ ...storeResult(r), columns: r.columns });
 
 /**
- * Run a script, one result per statement. What `sqlite_execute` returns whole
- * and `sqlite_run_query` leaves in the result store.
+ * Run a script, one result per statement: what `sqlite_run_query` leaves in
+ * the result store.
  */
 async function runScript({ connectionId, sql, limit, offset }: Args): Promise<SqliteQueryResult[]> {
   session(connectionId);
@@ -366,8 +384,6 @@ export const sqliteHandlers: Handlers = {
   },
 
   sqlite_list: () => [...sessions.keys()],
-
-  sqlite_execute: runScript,
 
   sqlite_run_query: async (args: Args): Promise<ResultHandle_Serialize[]> => {
     try {

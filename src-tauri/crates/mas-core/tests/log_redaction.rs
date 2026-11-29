@@ -1,4 +1,6 @@
+mod common;
 use chrono::Utc;
+use common::Collect;
 use mas_core::connection::ConnectionManager;
 use mas_core::models::ConnectionProfile;
 use mas_core::query::QueryExecutor;
@@ -76,7 +78,7 @@ async fn running_a_statement_logs_no_credential() {
     // on MySQL and MariaDB without touching any account. The first returns
     // rows; the second reports a count, which logs a preview at INFO.
     let results = executor
-        .execute(
+        .collect(
             &info.id,
             "SELECT password = 'hunter2' AS matched FROM (SELECT 'a' AS password) t; \
              SET @password = 'hunter3'",

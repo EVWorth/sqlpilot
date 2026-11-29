@@ -5,7 +5,10 @@
 
 use mas_sqlite::connection::SqliteConnectionManager;
 use mas_sqlite::error::SqliteError;
-use mas_sqlite::query::SqliteQueryExecutor;
+use mas_sqlite::query::{
+    FetchWindow, Flow, RowConsumer, SqliteColumnMeta, SqliteQueryExecutor, SqliteValue,
+    StreamedResult,
+};
 use mas_sqlite::schema::{SqliteForeignKeyInfo, SqliteSchemaInspector};
 use std::sync::Arc;
 
@@ -93,22 +96,64 @@ fn executor_for(mgr: &Arc<SqliteConnectionManager>) -> SqliteQueryExecutor {
     SqliteQueryExecutor::new(mgr.clone())
 }
 
+/// Keeps every row it is handed, so a test can look at a whole result.
+#[derive(Default)]
+struct Keep(Vec<Vec<SqliteValue>>);
+
+impl RowConsumer for Keep {
+    type Output = Vec<Vec<SqliteValue>>;
+
+    fn rows(
+        &mut self,
+        _: &[SqliteColumnMeta],
+        rows: Vec<Vec<SqliteValue>>,
+    ) -> Result<Flow, SqliteError> {
+        self.0.extend(rows);
+        Ok(Flow::Continue)
+    }
+
+    fn finish(&mut self, _: &[SqliteColumnMeta]) -> Result<Self::Output, SqliteError> {
+        Ok(std::mem::take(&mut self.0))
+    }
+
+    fn discard(&mut self) {
+        self.0.clear();
+    }
+}
+
+type Kept = StreamedResult<Vec<Vec<SqliteValue>>>;
+
+/// Run `sql` with every row kept.
+async fn run(exec: &SqliteQueryExecutor, id: &str, sql: &str) -> Result<Vec<Kept>, SqliteError> {
+    exec.run_window(id, sql, FetchWindow::default(), Keep::default())
+        .await
+        .map_err(|failure| failure.error)
+}
+
+/// The rows a statement returned; none for one without columns.
+fn rows(result: &Kept) -> &[Vec<SqliteValue>] {
+    result.output.as_deref().unwrap_or_default()
+}
+
 #[tokio::test]
 async fn query_select_returns_rows_and_columns() {
     let mgr = manager();
     open_in_memory(&mgr, "q").await;
     let exec = executor_for(&mgr);
 
-    // CREATE + INSERT via the executor (it routes non-SELECT to execute).
-    exec.execute("q", "CREATE TABLE users (id INTEGER, name TEXT)")
+    // CREATE + INSERT through the executor.
+    run(&exec, "q", "CREATE TABLE users (id INTEGER, name TEXT)")
         .await
         .expect("create");
-    exec.execute("q", "INSERT INTO users VALUES (1, 'alice'), (2, 'bob')")
-        .await
-        .expect("insert");
+    run(
+        &exec,
+        "q",
+        "INSERT INTO users VALUES (1, 'alice'), (2, 'bob')",
+    )
+    .await
+    .expect("insert");
 
-    let results = exec
-        .execute("q", "SELECT * FROM users ORDER BY id")
+    let results = run(&exec, "q", "SELECT * FROM users ORDER BY id")
         .await
         .expect("select");
     assert_eq!(results.len(), 1);
@@ -116,7 +161,7 @@ async fn query_select_returns_rows_and_columns() {
     assert_eq!(r.columns.len(), 2);
     assert_eq!(r.columns[0].name, "id");
     assert_eq!(r.columns[1].name, "name");
-    assert_eq!(r.rows.len(), 2);
+    assert_eq!(rows(r).len(), 2);
     assert_eq!(r.rows_affected, 0);
 }
 
@@ -126,24 +171,21 @@ async fn query_insert_returns_rows_affected() {
     open_in_memory(&mgr, "q").await;
     let exec = executor_for(&mgr);
 
-    exec.execute("q", "CREATE TABLE t (x INTEGER)")
-        .await
-        .unwrap();
-    let r = exec
-        .execute("q", "INSERT INTO t VALUES (10), (20), (30)")
+    run(&exec, "q", "CREATE TABLE t (x INTEGER)").await.unwrap();
+    let r = run(&exec, "q", "INSERT INTO t VALUES (10), (20), (30)")
         .await
         .unwrap();
     assert_eq!(r.len(), 1);
     assert_eq!(r[0].rows_affected, 3);
     assert_eq!(r[0].columns.len(), 0);
-    assert!(r[0].rows.is_empty());
+    assert!(rows(&r[0]).is_empty());
 }
 
 #[tokio::test]
 async fn query_unknown_connection_returns_not_found() {
     let mgr = manager();
     let exec = executor_for(&mgr);
-    let err = exec.execute("ghost", "SELECT 1").await.unwrap_err();
+    let err = run(&exec, "ghost", "SELECT 1").await.unwrap_err();
     assert!(matches!(err, SqliteError::NotFound(_)));
 }
 
@@ -152,7 +194,7 @@ async fn query_invalid_sql_returns_query_error() {
     let mgr = manager();
     open_in_memory(&mgr, "q").await;
     let exec = executor_for(&mgr);
-    let err = exec.execute("q", "SELEKT 1").await.unwrap_err();
+    let err = run(&exec, "q", "SELEKT 1").await.unwrap_err();
     // rusqlite error wrapped via spawn_blocking failure path
     assert!(
         err.to_string().to_lowercase().contains("selekt")
@@ -165,11 +207,9 @@ async fn query_pragma_routed_as_select() {
     let mgr = manager();
     open_in_memory(&mgr, "q").await;
     let exec = executor_for(&mgr);
-    exec.execute("q", "CREATE TABLE t (x INTEGER)")
-        .await
-        .unwrap();
+    run(&exec, "q", "CREATE TABLE t (x INTEGER)").await.unwrap();
 
-    let r = exec.execute("q", "PRAGMA table_info(t)").await.unwrap();
+    let r = run(&exec, "q", "PRAGMA table_info(t)").await.unwrap();
     assert_eq!(r.len(), 1);
     // PRAGMA returns columns; rows_affected should be 0
     assert_eq!(r[0].rows_affected, 0);
@@ -181,11 +221,9 @@ async fn query_explain_routed_as_select() {
     let mgr = manager();
     open_in_memory(&mgr, "q").await;
     let exec = executor_for(&mgr);
-    exec.execute("q", "CREATE TABLE t (x INTEGER)")
-        .await
-        .unwrap();
+    run(&exec, "q", "CREATE TABLE t (x INTEGER)").await.unwrap();
 
-    let r = exec.execute("q", "EXPLAIN SELECT * FROM t").await.unwrap();
+    let r = run(&exec, "q", "EXPLAIN SELECT * FROM t").await.unwrap();
     assert_eq!(r.len(), 1);
     assert!(!r[0].columns.is_empty());
 }
@@ -195,15 +233,13 @@ async fn query_null_value_serialized_as_null() {
     let mgr = manager();
     open_in_memory(&mgr, "q").await;
     let exec = executor_for(&mgr);
-    exec.execute("q", "CREATE TABLE t (x INTEGER)")
-        .await
-        .unwrap();
-    exec.execute("q", "INSERT INTO t VALUES (NULL)")
+    run(&exec, "q", "CREATE TABLE t (x INTEGER)").await.unwrap();
+    run(&exec, "q", "INSERT INTO t VALUES (NULL)")
         .await
         .unwrap();
 
-    let r = exec.execute("q", "SELECT x FROM t").await.unwrap();
-    assert_eq!(r[0].rows[0][0], serde_json::Value::Null);
+    let r = run(&exec, "q", "SELECT x FROM t").await.unwrap();
+    assert_eq!(rows(&r[0])[0][0], SqliteValue::Null);
 }
 
 // ---------------------------------------------------------------------------
@@ -213,19 +249,22 @@ async fn query_null_value_serialized_as_null() {
 async fn seed_two_tables(mgr: &Arc<SqliteConnectionManager>) {
     open_in_memory(mgr, "s").await;
     let exec = executor_for(mgr);
-    exec.execute(
+    run(
+        &exec,
         "s",
         "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT)",
     )
     .await
     .unwrap();
-    exec.execute(
+    run(
+        &exec,
         "s",
         "INSERT INTO users (id, name, email) VALUES (1, 'alice', 'a@x'), (2, 'bob', NULL)",
     )
     .await
     .unwrap();
-    exec.execute(
+    run(
+        &exec,
         "s",
         "CREATE TABLE orders (id INTEGER, total REAL, UNIQUE(id))",
     )
@@ -298,10 +337,10 @@ async fn schema_get_indexes_returns_explicit_indexes() {
     let mgr = manager();
     open_in_memory(&mgr, "s").await;
     let exec = executor_for(&mgr);
-    exec.execute("s", "CREATE TABLE t (id INTEGER, email TEXT)")
+    run(&exec, "s", "CREATE TABLE t (id INTEGER, email TEXT)")
         .await
         .unwrap();
-    exec.execute("s", "CREATE UNIQUE INDEX idx_t_email ON t(email)")
+    run(&exec, "s", "CREATE UNIQUE INDEX idx_t_email ON t(email)")
         .await
         .unwrap();
 
@@ -343,7 +382,7 @@ async fn inspector_with(statements: &[&str]) -> SqliteSchemaInspector {
     open_in_memory(&mgr, "s").await;
     let exec = executor_for(&mgr);
     for sql in statements {
-        exec.execute("s", sql).await.unwrap();
+        run(&exec, "s", sql).await.unwrap();
     }
     SqliteSchemaInspector::new(mgr)
 }
