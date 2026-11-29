@@ -1,10 +1,10 @@
 use crate::connection::{ConnectionManager, Route};
 use crate::error::{Completed, CoreError};
-use crate::models::{ColumnMeta, QueryResult, ResultHandle, SqlValue, TruncationReason};
+use crate::models::{ColumnMeta, ResultHandle, SqlValue, TruncationReason};
 use crate::query::grid_edits::{transaction_state, TransactionState};
 use crate::query::in_flight::{InFlightMap, InFlightTicket, InFlightTracker};
 use crate::query::redact::{redact_credentials, redacted_preview, LOG_PREVIEW_CHARS};
-use crate::query::sink::{CollectSink, RowSink, StatementInfo, StoreSink};
+use crate::query::sink::{RowSink, StatementInfo, StoreSink};
 use crate::results::ResultStore;
 use dashmap::DashMap;
 use futures::StreamExt;
@@ -175,39 +175,10 @@ impl QueryExecutor {
         .await
     }
 
-    /// Run `sql` and return each statement's result whole.
-    ///
-    /// Only for EXPLAIN, whose answer is the plan: a row per table it
-    /// touches, or one cell of text. Everything that runs the user's own
-    /// statements writes its rows to the result store instead
-    /// (`docs/design/RESULT_STORE.md`), which bounds them by its budget.
-    pub(crate) async fn execute_routed(
-        &self,
-        route: Route,
-        connection_id: String,
-        sql: String,
-        database: Option<String>,
-        limit: Option<u64>,
-        offset: Option<u64>,
-    ) -> Result<Vec<QueryResult>, CoreError> {
-        self.run_routed(
-            route,
-            connection_id,
-            sql,
-            database,
-            limit,
-            offset,
-            CollectSink::new(),
-        )
-        .await
-    }
-
     /// Run `sql` on `route`, handing the rows of each result set to `sink`.
     ///
-    /// The one loop behind every way of running a statement. What differs
-    /// between writing results to the result store and returning an
-    /// EXPLAIN's plan whole is only what `sink` does with a row and what it
-    /// gives back for a finished statement.
+    /// The one loop behind every way of running a statement, EXPLAIN
+    /// included. Every result goes to the result store through `sink`.
     #[allow(clippy::too_many_arguments)]
     #[tracing::instrument(
         skip(self, sql, sink),
@@ -1131,46 +1102,6 @@ pub(crate) fn decode_row(row: &sqlx::mysql::MySqlRow) -> Vec<SqlValue> {
         .enumerate()
         .map(|(i, col)| extract_value(row, i, col.type_info().name()))
         .collect()
-}
-
-pub(crate) fn build_select_result(
-    query_id: String,
-    statement_index: usize,
-    sql: String,
-    rows: &[sqlx::mysql::MySqlRow],
-    execution_time_ms: u64,
-    truncation: Option<TruncationReason>,
-    // The columns of a row that was skipped to reach the page offset, used
-    // only when every row of the page was skipped and there is no kept row
-    // to read the shape from (#391).
-    shape: Option<Vec<ColumnMeta>>,
-) -> QueryResult {
-    let columns: Vec<ColumnMeta> = rows.first().map(columns_of).or(shape).unwrap_or_default();
-
-    let result_rows: Vec<Vec<SqlValue>> = rows.iter().map(decode_row).collect();
-
-    let row_count = result_rows.len() as u64;
-
-    QueryResult {
-        query_id,
-        statement_index,
-        sql,
-        columns,
-        rows: result_rows,
-        rows_affected: row_count,
-        execution_time_ms,
-        warnings: vec![],
-        // Derived here and nowhere else, so the flag and the reason cannot
-        // drift apart.
-        rows_truncated: truncation.is_some(),
-        truncation_reason: truncation,
-        total_rows_available: if truncation.is_some() {
-            Some(row_count)
-        } else {
-            None
-        },
-        transaction: None,
-    }
 }
 
 /// Which of a connection's in-flight statements a cancel stops.

@@ -75,6 +75,7 @@ async fn analyzes_a_statement_that_still_has_its_semicolon() {
     let response = explain(
         &manager,
         &executor,
+        &test_store(),
         info.id.clone(),
         "SELECT id, username FROM users LIMIT 1;".to_string(),
         Some("test_db".to_string()),
@@ -103,6 +104,7 @@ async fn refuses_a_multi_statement_script() {
     let err = explain(
         &manager,
         &executor,
+        &test_store(),
         info.id.clone(),
         "SELECT 1; SELECT 2;".to_string(),
         Some("test_db".to_string()),
@@ -162,6 +164,7 @@ async fn planning_a_delete_does_not_delete() {
     let response = explain(
         &manager,
         &executor,
+        &test_store(),
         info.id.clone(),
         "DELETE FROM explain_canary WHERE 1=1".to_string(),
         Some("test_db".to_string()),
@@ -229,6 +232,7 @@ async fn planning_a_cte_prefixed_delete_does_not_delete() {
     let result = explain(
         &manager,
         &executor,
+        &test_store(),
         info.id.clone(),
         "WITH doomed AS (SELECT id FROM cte_canary) DELETE FROM cte_canary WHERE id IN (SELECT id FROM doomed)"
             .to_string(),
@@ -287,6 +291,7 @@ async fn a_cte_prefixed_read_is_still_analyzed() {
     let response = explain(
         &manager,
         &executor,
+        &test_store(),
         info.id.clone(),
         "WITH recent AS (SELECT id FROM users) SELECT * FROM recent".to_string(),
         Some("test_db".to_string()),
@@ -319,6 +324,7 @@ async fn a_read_only_profile_refuses_to_analyze() {
     let response = explain(
         &manager,
         &executor,
+        &test_store(),
         info.id.clone(),
         "SELECT 1".to_string(),
         Some("test_db".to_string()),
@@ -470,6 +476,7 @@ async fn a_plain_explain_returns_a_tabular_plan() {
     let response = explain(
         &manager,
         &executor,
+        &test_store(),
         info.id.clone(),
         "SELECT * FROM users".to_string(),
         Some("test_db".to_string()),
@@ -521,6 +528,7 @@ async fn mariadb_analyze_comes_back_tabular_with_measured_columns() {
     let response = explain(
         &manager,
         &executor,
+        &test_store(),
         info.id.clone(),
         "SELECT * FROM users LIMIT 1".to_string(),
         Some("test_db".to_string()),
@@ -561,6 +569,7 @@ async fn mariadb_planning_a_delete_does_not_delete() {
     let response = explain(
         &manager,
         &executor,
+        &test_store(),
         info.id.clone(),
         "DELETE FROM users WHERE 1=1".to_string(),
         Some("test_db".to_string()),
@@ -742,6 +751,7 @@ async fn plan_in(format: ExplainFormat, analyze: bool) -> mas_core::query::Expla
     explain(
         &manager,
         &executor,
+        &test_store(),
         info.id.clone(),
         "SELECT id, username FROM users LIMIT 1".to_string(),
         Some("test_db".to_string()),
@@ -858,6 +868,7 @@ async fn asking_for_a_format_does_not_lose_the_analyze_safety_check() {
         let response = explain(
             &manager,
             &executor,
+            &test_store(),
             info.id.clone(),
             "DELETE FROM users WHERE id = -1".to_string(),
             Some("test_db".to_string()),
@@ -874,4 +885,11 @@ async fn asking_for_a_format_does_not_lose_the_analyze_safety_check() {
         );
         assert!(!response.analyzed, "{format:?}");
     }
+}
+
+/// A result store for EXPLAIN to run its plan through, as every result does.
+fn test_store() -> std::sync::Arc<mas_core::results::ResultStore> {
+    std::sync::Arc::new(
+        mas_core::results::ResultStore::in_memory(64 * 1024 * 1024).expect("a test result store"),
+    )
 }

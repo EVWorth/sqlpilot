@@ -468,6 +468,7 @@ impl Workspace for AppWorkspace {
             self.route(),
             &self.connections,
             &self.executor,
+            &self.results,
             connection_id,
             sql.to_string(),
             database.map(str::to_string),

@@ -15,6 +15,8 @@ use crate::error::CoreError;
 use crate::models::QueryResult;
 use crate::query::executor::{split_statements, QueryExecutor};
 use crate::query::statement::{effective_verb, is_blank_or_comment_only};
+use crate::results::ResultStore;
+use std::sync::Arc;
 
 /// Why a requested ANALYZE was not performed.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, specta::Type)]
@@ -207,9 +209,11 @@ pub fn normalize_explain_target(sql: &str) -> Result<String, CoreError> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn explain(
     connection_manager: &ConnectionManager,
     executor: &QueryExecutor,
+    store: &Arc<ResultStore>,
     connection_id: String,
     sql: String,
     database: Option<String>,
@@ -220,6 +224,7 @@ pub async fn explain(
         Route::Interactive,
         connection_manager,
         executor,
+        store,
         connection_id,
         sql,
         database,
@@ -236,11 +241,12 @@ pub async fn explain(
 /// editor tab: on the tab's own session, where its temporary tables and
 /// session settings are — a plan made anywhere else would not see them (#731).
 #[allow(clippy::too_many_arguments)]
-#[tracing::instrument(skip(connection_manager, executor, sql, route), fields(connection_id = %connection_id, analyze))]
+#[tracing::instrument(skip(connection_manager, executor, store, sql, route), fields(connection_id = %connection_id, analyze))]
 pub async fn explain_in(
     route: impl Into<Route>,
     connection_manager: &ConnectionManager,
     executor: &QueryExecutor,
+    store: &Arc<ResultStore>,
     connection_id: String,
     sql: String,
     database: Option<String>,
@@ -277,17 +283,29 @@ pub async fn explain_in(
         plan_statement(&target, will_analyze, format, is_mariadb);
 
     // No row limit: appending LIMIT to an EXPLAIN would rewrite the very
-    // statement being planned.
-    let mut results = executor
-        .execute_routed(route.into(), connection_id, statement, database, None, None)
+    // statement being planned. The plan goes through the result store like
+    // every other result (docs/design/RESULT_STORE.md), and is read back
+    // whole and freed at once: it is a row per table, or one cell of text.
+    let handles = executor
+        .run_in(
+            route.into(),
+            &connection_id,
+            &statement,
+            database,
+            None,
+            None,
+            store,
+        )
         .await?;
-
-    if results.is_empty() {
-        return Err(CoreError::Query(
+    let read = match handles.first() {
+        Some(handle) => store.query_result(handle),
+        None => Err(CoreError::Query(
             "EXPLAIN returned no result set".to_string(),
-        ));
-    }
-    let result = results.remove(0);
+        )),
+    };
+    let ids: Vec<String> = handles.into_iter().map(|h| h.result_id).collect();
+    store.release(&ids);
+    let result = read?;
 
     // MySQL's TREE and JSON output is one column; anything wider is tabular
     // and should render in the table/tree views rather than as raw text.

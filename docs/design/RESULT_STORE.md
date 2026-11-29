@@ -4,7 +4,7 @@ Status: done. Every query result the app runs is kept in the store, the
 agents' MCP tools included, with no setting to turn it off and no other path
 left (`execute_query`, `sqlite_execute` and `MemoryGuard` are gone). Callers
 that want values rather than a grid read theirs back at once ("What reads
-results whole" below). EXPLAIN still reads its plan in memory.
+results whole" below); EXPLAIN reads its plan back the same way.
 Tracking issue: #967.
 
 ## Why
@@ -128,8 +128,9 @@ result_release(result_ids)
 
 - **`run_query`** takes the SQL, database, row limit, offset and session and
   returns `Vec<ResultHandle>`. The fetch loop writes rows to a sink that
-  appends them to the store in batches of 1,000 rows or 4 MiB. (EXPLAIN keeps
-  a private sink that collects its few rows in memory.)
+  appends them to the store in batches of 1,000 rows or 4 MiB. It is the only
+  sink: EXPLAIN runs into the store too, and reads its plan back with
+  `ResultStore::query_result` and frees it.
 - **A statement with no rows stores nothing.** Its handle has `row_count` 0
   and an id the store does not know, so a window is only asked for when
   `row_count` is above zero.

@@ -618,6 +618,7 @@ pub async fn explain_query(
         route,
         &state.connection_manager,
         &state.query_executor,
+        &state.result_store,
         connection_id,
         sql,
         database,
