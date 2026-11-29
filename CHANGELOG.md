@@ -1,3 +1,11 @@
+## v1.7.1 (2026-11-29)
+
+### Refactor
+
+- run EXPLAIN through the result store (#1010)
+- drop the whole-result query path (#1009)
+- run every statement through the result store (#1008)
+
 ## v1.7.0 (2026-11-28)
 
 ### Feat

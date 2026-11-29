@@ -5015,7 +5015,7 @@ dependencies = [
 
 [[package]]
 name = "sqlpilot"
-version = "1.7.0"
+version = "1.7.1"
 dependencies = [
  "apple-native-keyring-store",
  "async-trait",
