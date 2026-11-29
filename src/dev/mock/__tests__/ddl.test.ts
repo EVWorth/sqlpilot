@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ColumnInfo, ConnectionInfo, IndexInfo, QueryError, TableInfo } from "../../../lib/bindings";
 import { type DesignerColumn, generateAlterTable, type TableDesignerConfig } from "../../../lib/ddl-generator";
-import { call, install, rejection, settle } from "./helpers";
+import { call, install, rejection, runWhole, settle } from "./helpers";
 
 let conn: ConnectionInfo;
 
-const run = (sql: string) => settle(call("execute_query", { connectionId: conn.id, sql, database: "shop" }));
+const run = (sql: string) => runWhole({ connectionId: conn.id, sql, database: "shop" });
 const refused = (sql: string) =>
-  settle(rejection("execute_query", { connectionId: conn.id, sql, database: "shop" })) as Promise<QueryError>;
+  settle(rejection("run_query", { connectionId: conn.id, sql, database: "shop" })) as Promise<QueryError>;
 const columns = (table: string) =>
   settle(call<ColumnInfo[]>("get_columns", { connectionId: conn.id, database: "shop", table }));
 const indexes = (table: string) =>
@@ -92,13 +92,7 @@ describe("schema writes", () => {
     expect(await ddl("customers")).toContain("KEY `idx_customers_points` (`loyalty_points`)");
 
     // The grid reads the new column too, at its default.
-    const rows = await settle(
-      call<{ rows: unknown[][] }[]>("execute_query", {
-        connectionId: conn.id,
-        sql: "SELECT loyalty_points FROM customers LIMIT 2",
-        database: "shop",
-      }),
-    );
+    const rows = await run("SELECT loyalty_points FROM customers LIMIT 2");
     expect(rows[0].rows).toEqual([[0], [0]]);
   });
 

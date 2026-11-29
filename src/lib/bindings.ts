@@ -15,16 +15,13 @@ export const commands = {
 	connect: (profileId: string) => typedError<ConnectionInfo, string>(__TAURI_INVOKE("connect", { profileId })),
 	disconnect: (connectionId: string) => typedError<null, string>(__TAURI_INVOKE("disconnect", { connectionId })),
 	listConnections: () => typedError<ConnectionInfo[], string>(__TAURI_INVOKE("list_connections")),
-	executeQuery: (connectionId: string, sql: string, database: string | null, limit: number | null, offset: number | null, session: string | null) => typedError<QueryResult_Serialize[], QueryError_Serialize>(__TAURI_INVOKE("execute_query", { connectionId, sql, database, limit, offset, session })),
 	/**
-	 *  [`execute_query`], with the rows kept in the backend.
+	 *  Run SQL with the rows kept in the backend.
 	 * 
-	 *  Same arguments, same semantics: the limit and offset, the tab's session,
-	 *  what a failing script reports. What differs is what comes back. Each
-	 *  statement yields a handle, its rows go to the result store, and the grid
-	 *  reads them a window at a time with [`result_window`]. The caller owns the
-	 *  results and frees them with [`result_release`]; on a failure that
-	 *  includes the ones in the error's `completedHandles`.
+	 *  Each statement yields a handle, its rows go to the result store, and the
+	 *  grid reads them a window at a time with [`result_window`]. The caller
+	 *  owns the results and frees them with [`result_release`]; on a failure
+	 *  that includes the ones in the error's `completedHandles`.
 	 */
 	runQuery: (connectionId: string, sql: string, database: string | null, limit: number | null, offset: number | null, session: string | null) => typedError<ResultHandle_Serialize[], QueryError_Serialize>(__TAURI_INVOKE("run_query", { connectionId, sql, database, limit, offset, session })),
 	/**
@@ -77,7 +74,7 @@ export const commands = {
 	/**
 	 *  Plan a single statement.
 	 * 
-	 *  Separate from `execute_query` because `EXPLAIN ANALYZE` executes what it
+	 *  Separate from `run_query` because `EXPLAIN ANALYZE` executes what it
 	 *  measures: the decision to downgrade a write to a plain EXPLAIN has to sit
 	 *  behind the IPC boundary, not in the caller (#412).
 	 */
@@ -290,16 +287,14 @@ export const commands = {
 	sqliteOpen: (path: string) => typedError<string, string>(__TAURI_INVOKE("sqlite_open", { path })),
 	sqliteClose: (connectionId: string) => typedError<null, string>(__TAURI_INVOKE("sqlite_close", { connectionId })),
 	sqliteList: () => typedError<string[], string>(__TAURI_INVOKE("sqlite_list")),
-	sqliteExecute: (connectionId: string, sql: string, limit: number | null, offset: number | null) => typedError<SqliteQueryResult[], QueryError_Serialize>(__TAURI_INVOKE("sqlite_execute", { connectionId, sql, limit, offset })),
 	/**
-	 *  [`sqlite_execute`], with the rows kept in the backend.
+	 *  Run a script on a SQLite connection with the rows kept in the backend.
 	 * 
-	 *  Same arguments, same semantics: the script is split the same way, the
-	 *  limit and offset apply to each result set, and every result says whether
-	 *  the connection is in a transaction. What differs is what comes back, as
-	 *  with `run_query` on MySQL: each statement yields a handle, its rows go
-	 *  to the result store, and the grid reads them with the `result_*`
-	 *  commands. The caller owns the results and frees them with
+	 *  The script is split as SQLite splits it, the limit and offset apply to
+	 *  each result set, and every result says whether the connection is in a
+	 *  transaction. As with `run_query` on MySQL, each statement yields a
+	 *  handle, its rows go to the result store, and the grid reads them with the
+	 *  `result_*` commands. The caller owns the results and frees them with
 	 *  `result_release`; on a failure that includes the ones in the error's
 	 *  `completedHandles`.
 	 */
@@ -1957,49 +1952,10 @@ export type SqliteColumnInfo = {
 	is_primary_key: boolean,
 };
 
-export type SqliteColumnMeta = {
-	name: string,
-	data_type: string,
-	nullable: boolean,
-	is_primary_key: boolean,
-};
-
 export type SqliteIndexInfo = {
 	name: string,
 	columns: string[],
 	is_unique: boolean,
-};
-
-export type SqliteQueryResult = {
-	query_id: string,
-	statement_index: number,
-	/**
-	 *  The statement this result came from, trimmed and without its `;`, so
-	 *  history can say which statement of a script ran (#928).
-	 */
-	sql: string,
-	columns: SqliteColumnMeta[],
-	rows: unknown[][],
-	rows_affected: number,
-	execution_time_ms: number,
-	warnings: string[],
-	/**
-	 *  Whether rows were withheld. Set from `truncation_reason` where the
-	 *  result is built, so the two cannot disagree (#933).
-	 */
-	rows_truncated: boolean,
-	/**
-	 *  Why rows were withheld, when they were, as the MySQL executor reports
-	 *  it: the banner's advice depends on whether the cap was the row limit
-	 *  or memory.
-	 */
-	truncation_reason: SqliteTruncationReason | null,
-	/**
-	 *  Whether the connection is inside a transaction after this statement,
-	 *  from `sqlite3_get_autocommit` rather than guessed from the SQL (#933).
-	 *  SQLite answers this for free, so every result carries it.
-	 */
-	in_transaction: boolean,
 };
 
 export type SqliteTableInfo = {
@@ -2008,16 +1964,6 @@ export type SqliteTableInfo = {
 	row_count: number | null,
 	sql: string | null,
 };
-
-/**
- *  What stopped a SQLite result set from being complete. The same values as
- *  `mas_core`'s `TruncationReason`, which this crate does not depend on.
- */
-export type SqliteTruncationReason = 
-/**  The caller's row limit was reached. */
-"row_limit" | 
-/**  Free system memory fell below the floor mid-fetch. */
-"memory_guard";
 
 /**  What starting a session produced. */
 export type StartedSession = {
@@ -2100,12 +2046,6 @@ export type TruncationReason =
  *  the limit, is a meaningful response.
  */
 "row_limit" | 
-/**
- *  Available system memory fell below the guard's floor mid-fetch, so the
- *  fetch stopped early. A larger LIMIT cannot help; a narrower projection
- *  or a WHERE clause can.
- */
-"memory_guard" | 
 /**
  *  The result store reached its size budget, so the rest of the result
  *  was not kept. Only a run that writes to the store reports it.

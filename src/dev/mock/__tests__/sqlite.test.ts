@@ -1,14 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  QueryError,
-  ResultHandle_Serialize,
-  ResultWindow_Serialize,
-  SqliteQueryResult,
-  WireValue,
-} from "../../../lib/bindings";
-import { call, install, rejection, settle } from "./helpers";
+import type { QueryError, ResultHandle_Serialize, ResultWindow_Serialize, WireValue } from "../../../lib/bindings";
+import { call, install, rejection, runWhole, settle } from "./helpers";
 
-describe("sqlite_execute", () => {
+describe("sqlite scripts", () => {
   let id: string;
   beforeEach(async () => {
     install("?mock");
@@ -20,54 +14,45 @@ describe("sqlite_execute", () => {
     vi.restoreAllMocks();
   });
 
+  const whole = (sql: string, page: { limit?: number; offset?: number } = {}) =>
+    runWhole({ connectionId: id, sql, ...page }, "sqlite_run_query");
+
   it("returns one result per statement, each with its own text", async () => {
-    const results = await settle(
-      call<SqliteQueryResult[]>("sqlite_execute", { connectionId: id, sql: "SELECT 'a;b'; SELECT 2" }),
-    );
+    const results = await whole("SELECT 'a;b'; SELECT 2");
     expect(results.map((r) => [r.statement_index, r.sql])).toEqual([[0, "SELECT 'a;b'"], [1, "SELECT 2"]]);
   });
 
   it("caps rows at the limit and pages from the offset (#933)", async () => {
-    const all = await settle(
-      call<SqliteQueryResult[]>("sqlite_execute", { connectionId: id, sql: "SELECT * FROM notes" }),
-    );
+    const all = await whole("SELECT * FROM notes");
     expect(all[0].rows.length).toBeGreaterThan(3);
-    expect(all[0].rows_truncated).toBe(false);
+    expect(all[0]).not.toHaveProperty("truncation_reason");
 
-    const [page] = await settle(
-      call<SqliteQueryResult[]>("sqlite_execute", {
-        connectionId: id,
-        sql: "SELECT * FROM notes",
-        limit: 2,
-        offset: 1,
-      }),
-    );
+    const [page] = await whole("SELECT * FROM notes", { limit: 2, offset: 1 });
     expect(page.rows).toEqual(all[0].rows.slice(1, 3));
-    expect(page.rows_truncated).toBe(true);
     expect(page.truncation_reason).toBe("row_limit");
   });
 
   it("reports a failing second statement with what ran before it", async () => {
-    const pending = call("sqlite_execute", { connectionId: id, sql: "SELECT 1; SELECT * FROM missing" });
+    const pending = call("sqlite_run_query", { connectionId: id, sql: "SELECT 1; SELECT * FROM missing" });
     const failure = settle(pending).catch((e: unknown) => e);
     const e = (await failure) as QueryError;
     expect(e.statementIndex).toBe(1);
     expect(e.message).toMatch(/no such table: missing/);
-    expect(e.completedResults?.map((r) => r.sql)).toEqual(["SELECT 1"]);
+    expect(e.completedHandles?.map((r) => r.sql)).toEqual(["SELECT 1"]);
   });
   // #935: one connection per file, shared by every tab on it.
   describe("transactions", () => {
-    const run = (sql: string) => settle(call<SqliteQueryResult[]>("sqlite_execute", { connectionId: id, sql }));
+    const run = (sql: string) => whole(sql);
     const failed = (sql: string) =>
-      settle(call("sqlite_execute", { connectionId: id, sql })).catch((e: unknown) => e as QueryError);
+      settle(call("sqlite_run_query", { connectionId: id, sql })).catch((e: unknown) => e as QueryError);
 
     it("reports the connection inside BEGIN ... COMMIT after each statement", async () => {
       const opened = await run("BEGIN; UPDATE notes SET title = 'x' WHERE id = 1");
-      expect(opened.map((r) => r.in_transaction)).toEqual([true, true]);
-      expect((await run("SELECT 1"))[0].in_transaction).toBe(true);
-      expect((await run("COMMIT"))[0].in_transaction).toBe(false);
+      expect(opened.map((r) => r.transaction)).toEqual(["open", "open"]);
+      expect((await run("SELECT 1"))[0].transaction).toBe("open");
+      expect((await run("COMMIT"))[0].transaction).toBe("none");
       await run("BEGIN");
-      expect((await run("ROLLBACK"))[0].in_transaction).toBe(false);
+      expect((await run("ROLLBACK"))[0].transaction).toBe("none");
     });
 
     it("refuses to nest BEGIN or to end what is not open, as SQLite does", async () => {
@@ -80,7 +65,7 @@ describe("sqlite_execute", () => {
     it("says whether one is still open after a failure", async () => {
       const e = await failed("BEGIN; SELECT * FROM missing");
       expect(e).toMatchObject({ statementIndex: 1, transaction: "open" });
-      expect(e.completedResults?.[0].transaction).toBe("open");
+      expect(e.completedHandles?.[0].transaction).toBe("open");
       await run("ROLLBACK");
       expect(await failed("SELECT * FROM missing")).toMatchObject({ transaction: "none" });
     });
@@ -89,7 +74,7 @@ describe("sqlite_execute", () => {
       await run("BEGIN");
       await settle(call("sqlite_close", { connectionId: id }));
       id = await settle(call<string>("sqlite_open", { path: "/tmp/sqlpilot-mock/app.db" }));
-      expect((await run("SELECT 1"))[0].in_transaction).toBe(false);
+      expect((await run("SELECT 1"))[0].transaction).toBe("none");
     });
   });
 });
@@ -107,14 +92,14 @@ describe("sqlite_run_query", () => {
   });
 
   const execute = (sql: string, page: { limit?: number; offset?: number } = {}) =>
-    settle(call<SqliteQueryResult[]>("sqlite_execute", { connectionId: id, sql, ...page }));
+    runWhole({ connectionId: id, sql, ...page }, "sqlite_run_query");
   const run = (sql: string, page: { limit?: number; offset?: number } = {}) =>
     settle(call<ResultHandle_Serialize[]>("sqlite_run_query", { connectionId: id, sql, ...page }));
   const failed = (sql: string) =>
     settle(call("sqlite_run_query", { connectionId: id, sql })).catch((e: unknown) => e as QueryError);
   const rowsOf = (resultId: string, rowIds: number[]) => call<WireValue[][]>("result_rows", { resultId, rowIds });
 
-  it("returns a handle without rows, and the rows sqlite_execute shows through the result store", async () => {
+  it("returns a handle without rows, and its rows through the result store", async () => {
     const [whole] = await execute("SELECT * FROM notes");
     const [handle] = await run("SELECT * FROM notes");
 
@@ -151,7 +136,7 @@ describe("sqlite_run_query", () => {
     expect(new Set(handles.map((h) => h.result_id)).size).toBe(2);
   });
 
-  it("applies the limit and offset as sqlite_execute does, with the reason on the handle", async () => {
+  it("applies the limit and offset, with the reason on the handle", async () => {
     const [whole] = await execute("SELECT * FROM notes");
     const [handle] = await run("SELECT * FROM notes", { limit: 2, offset: 1 });
     expect(handle).toMatchObject({ row_count: 2, truncation_reason: "row_limit" });

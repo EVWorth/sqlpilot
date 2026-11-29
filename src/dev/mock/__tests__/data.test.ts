@@ -1,19 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listRoleGrantsQuery, listRolesQuery } from "../../../lib/admin/roles";
-import type {
-  ConnectionInfo,
-  EventInfo,
-  ForeignKeyInfo,
-  HistoryEntry,
-  QueryResult_Serialize,
-  SqliteTableInfo,
-} from "../../../lib/bindings";
-import { call, install, rejection, settle } from "./helpers";
+import type { ConnectionInfo, EventInfo, ForeignKeyInfo, HistoryEntry, SqliteTableInfo } from "../../../lib/bindings";
+import { call, install, rejection, runWhole, settle } from "./helpers";
 
 let conn: ConnectionInfo;
 
-const run = async (sql: string, connectionId = conn.id) =>
-  settle(call<QueryResult_Serialize[]>("execute_query", { connectionId, sql })).then((r) => r[0]);
+const run = async (sql: string, connectionId = conn.id) => runWhole({ connectionId, sql }).then((r) => r[0]);
 
 const USERS_SQL =
   "SELECT User, Host, account_locked, password_expired, password_last_changed FROM mysql.user ORDER BY User, Host";
@@ -100,14 +92,14 @@ describe("fixture data", () => {
         "GRANT USAGE ON *.* TO `app`@`10.0.3.%`",
         "GRANT SELECT, INSERT, UPDATE, DELETE ON `shop`.* TO `app`@`10.0.3.%`",
       ]);
-      expect(await rejection("execute_query", { connectionId: conn.id, sql: "SHOW GRANTS FOR 'nobody'@'%'" }))
+      expect(await rejection("run_query", { connectionId: conn.id, sql: "SHOW GRANTS FOR 'nobody'@'%'" }))
         .toMatchObject({ code: 1141 });
     });
 
     it("creates, alters, grants to and drops a user", async () => {
       await run("CREATE USER 'newbie'@'%' IDENTIFIED BY 'x' PASSWORD EXPIRE");
       expect((await run(USERS_SQL)).rows).toContainEqual(["newbie", "%", "N", "Y", "2026-10-18 12:00:00"]);
-      expect(await rejection("execute_query", { connectionId: conn.id, sql: "CREATE USER 'newbie'@'%'" }))
+      expect(await rejection("run_query", { connectionId: conn.id, sql: "CREATE USER 'newbie'@'%'" }))
         .toMatchObject({ code: 1396, message: "Operation CREATE USER failed for 'newbie'@'%'" });
 
       await run("ALTER USER 'newbie'@'%' ACCOUNT LOCK");
@@ -127,7 +119,7 @@ describe("fixture data", () => {
 
     it("fails the full user query on MariaDB, as the real server does", async () => {
       const maria = await settle(call<ConnectionInfo>("connect", { profileId: "profile-mariadb" }));
-      expect(await rejection("execute_query", { connectionId: maria.id, sql: USERS_SQL })).toMatchObject({
+      expect(await rejection("run_query", { connectionId: maria.id, sql: USERS_SQL })).toMatchObject({
         code: 1054,
       });
       const fallback = await run("SELECT DISTINCT User, Host FROM mysql.user ORDER BY User, Host", maria.id);

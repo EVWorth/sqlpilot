@@ -43,8 +43,8 @@ describe("?fail= error injection", () => {
   });
 
   it("fails a QueryError command with the structured error", async () => {
-    const id = await connected("?mock=connected&fail=execute_query");
-    expect(await rejection("execute_query", { connectionId: id, sql: "SELECT 1" })).toEqual({
+    const id = await connected("?mock=connected&fail=apply_grid_edits");
+    expect(await rejection("apply_grid_edits", { connectionId: id, statements: [] })).toEqual({
       message: "Lost connection to MySQL server during query",
       code: 2013,
       sqlState: "HY000",
@@ -52,7 +52,7 @@ describe("?fail= error injection", () => {
     });
   });
 
-  it("fails run_query as it fails execute_query, and the result store's reads with a string", async () => {
+  it("fails run_query with the structured error, and the result store's reads with a string", async () => {
     const id = await connected("?mock=connected&fail=run_query,result_*");
     expect(await rejection("run_query", { connectionId: id, sql: "SELECT 1" })).toEqual({
       message: "Lost connection to MySQL server during query",
@@ -64,11 +64,10 @@ describe("?fail= error injection", () => {
       .toBe("Storage error: database is locked");
   });
 
-  it("fails sqlite_run_query as it fails sqlite_execute, and every result store read with a string", async () => {
+  it("fails sqlite_run_query with the structured error, and every result store read with a string", async () => {
     install("?mock&fail=sqlite_*,result_*");
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const locked = { message: "database is locked", code: 5, sqlState: null, statementIndex: 0 };
-    expect(await rejection("sqlite_execute", { connectionId: "c", sql: "SELECT 1" })).toEqual(locked);
     expect(await rejection("sqlite_run_query", { connectionId: "c", sql: "SELECT 1" })).toEqual(locked);
     for (const cmd of ["result_row_ids", "result_row_position", "result_order", "result_rows"]) {
       expect(await rejection(cmd, { resultId: "result-1" })).toBe("Storage error: database is locked");

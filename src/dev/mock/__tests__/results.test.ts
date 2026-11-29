@@ -19,7 +19,7 @@ import {
   WINDOW_MAX_CELL_BYTES,
   WINDOW_MAX_ROWS,
 } from "../handlers/results";
-import { call, install, rejection, settle } from "./helpers";
+import { call, install, rejection, runWhole, settle } from "./helpers";
 
 let conn: ConnectionInfo;
 
@@ -74,14 +74,12 @@ afterEach(() => {
 
 describe("run_query", () => {
   it("returns a handle without rows, and the rows through result_window", async () => {
-    const [whole] = await settle(
-      call<QueryResult_Serialize[]>("execute_query", {
-        connectionId: conn.id,
-        sql: "SELECT * FROM products",
-        database: "shop",
-        session: null,
-      }),
-    );
+    const [whole] = await runWhole({
+      connectionId: conn.id,
+      sql: "SELECT * FROM products",
+      database: "shop",
+      session: null,
+    });
     const [handle] = await runQuery("SELECT * FROM products");
 
     expect(handle).not.toHaveProperty("rows");

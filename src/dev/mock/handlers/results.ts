@@ -3,7 +3,7 @@
 // (docs/design/RESULT_STORE.md).
 //
 // The real store is a SQLite file. This one is a map of the rows the mock's
-// `execute_query` logic produced, read back the way the store's commands
+// query logic produced, read back the way the store's commands
 // answer: filtered, sorted, cut to a window, long cells cut short, binary as
 // base64. `sqlite_run_query` (handlers/sqlite.ts) leaves its rows here too.
 
