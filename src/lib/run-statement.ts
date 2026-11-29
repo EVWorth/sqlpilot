@@ -3,6 +3,7 @@ import { useHistoryStore } from "../stores/historyStore";
 import type { QueryResult } from "../types";
 import type { GridEditOutcome } from "./bindings";
 import { resultRowCount } from "./stored-result";
+import { runReadingRows } from "./stored-rows";
 import { api, CommandError } from "./tauri-api";
 
 /**
@@ -67,7 +68,10 @@ export async function runStatement(
     .activeConnections.find((c) => c.id === connectionId);
 
   try {
-    const results = await api.executeQuery(connectionId, sql, database, limit);
+    // Through the result store like every other run, read back whole and
+    // released before this returns (`stored-rows.ts`), on whichever backend
+    // owns the connection.
+    const results = await runReadingRows(connectionId, sql, database, limit);
     // Recording is a side effect of running the statement. If it throws, the
     // statement still ran, and reporting it as a failure would tell the caller
     // to roll back something that already succeeded.

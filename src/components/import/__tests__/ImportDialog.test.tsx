@@ -11,11 +11,14 @@ vi.mock("../../../lib/tauri-api", () => ({
     readFileHead: vi.fn(),
     restoreDatabase: vi.fn(),
     cancelBackup: vi.fn(),
-    executeQuery: vi.fn(),
     getTables: vi.fn(),
     getColumns: vi.fn(),
   },
 }));
+
+// What `runStatement` runs through: the store run and the read back, tested
+// in `stored-rows.test.ts`. It takes the arguments `api.executeQuery` took.
+vi.mock("../../../lib/stored-rows", () => ({ runReadingRows: vi.fn() }));
 
 vi.mock("../../../lib/bindings", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -33,6 +36,7 @@ vi.mock("../../../lib/sql-import", () => ({
 
 import { parseCSV } from "../../../lib/csv-parser";
 import { splitSqlStatements } from "../../../lib/sql-import";
+import { runReadingRows } from "../../../lib/stored-rows";
 import { api } from "../../../lib/tauri-api";
 
 const mockProps = {
@@ -161,7 +165,7 @@ describe("ImportDialog", () => {
         "/path/to/file.sql",
         expect.objectContaining({ stopOnError: true }),
       );
-      expect(api.executeQuery).not.toHaveBeenCalled();
+      expect(runReadingRows).not.toHaveBeenCalled();
     });
 
     it("keeps focus in the dialog when the run starts (#798)", async () => {
@@ -470,7 +474,7 @@ describe("ImportDialog", () => {
         { name: "name" },
         { name: "age" },
       ] as Awaited<ReturnType<typeof api.getColumns>>);
-      vi.mocked(api.executeQuery).mockResolvedValue([]);
+      vi.mocked(runReadingRows).mockResolvedValue([]);
 
       const { rerender } = render(<ImportDialog {...mockProps} />);
       fireEvent.click(screen.getByText("CSV File"));
@@ -489,8 +493,8 @@ describe("ImportDialog", () => {
         fireEvent.click(screen.getByText("Import CSV"));
       });
 
-      await waitFor(() => expect(api.executeQuery).toHaveBeenCalled());
-      for (const call of vi.mocked(api.executeQuery).mock.calls) {
+      await waitFor(() => expect(runReadingRows).toHaveBeenCalled());
+      for (const call of vi.mocked(runReadingRows).mock.calls) {
         expect(call[2]).toBe("otherdb");
       }
     });

@@ -1,12 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { runQueryMock, explainQueryMock, cancelQueryMock, sqliteExecuteMock, sqliteRunQueryMock, resultReleaseMock } = vi
+const { runQueryMock, explainQueryMock, cancelQueryMock, sqliteRunQueryMock, resultReleaseMock } = vi
   .hoisted(() => ({
     // The grid's runs: each returns handles to rows kept in the backend's
     // result store (docs/design/RESULT_STORE.md).
     runQueryMock: vi.fn().mockResolvedValue([]),
     sqliteRunQueryMock: vi.fn().mockResolvedValue([]),
-    sqliteExecuteMock: vi.fn().mockResolvedValue([]),
     resultReleaseMock: vi.fn().mockResolvedValue(undefined),
     explainQueryMock: vi.fn(),
     cancelQueryMock: vi.fn().mockResolvedValue(undefined),
@@ -29,7 +28,6 @@ vi.mock("../../lib/tauri-api", () => ({
     resultRelease: resultReleaseMock,
     explainQuery: explainQueryMock,
     cancelQuery: cancelQueryMock,
-    sqliteExecute: sqliteExecuteMock,
     closeSession: vi.fn().mockResolvedValue(undefined),
   },
   // Stands in for the real class so `instanceof` in the store resolves against
@@ -1492,14 +1490,14 @@ describe("resultStore", () => {
     it("has that transaction rolled back when it was the last tab on the file", async () => {
       begin();
       await useResultStore.getState().executeQuery("lite-1", "BEGIN", undefined, "tab-1");
-      sqliteExecuteMock.mockClear();
-      sqliteExecuteMock.mockResolvedValueOnce([
-        { ...makeQueryResult({ sql: "ROLLBACK" }), in_transaction: false, truncation_reason: null },
+      sqliteRunQueryMock.mockClear();
+      sqliteRunQueryMock.mockResolvedValueOnce([
+        makeHandle({ sql: "ROLLBACK", row_count: 0, transaction: "none" }),
       ]);
 
       useEditorStore.getState().closeTab("tab-1");
 
-      expect(sqliteExecuteMock).toHaveBeenCalledWith("lite-1", "ROLLBACK");
+      expect(sqliteRunQueryMock).toHaveBeenCalledWith("lite-1", "ROLLBACK");
       await vi.waitFor(() => expect(useTransactionStore.getState().openConnections).toEqual({}));
     });
 

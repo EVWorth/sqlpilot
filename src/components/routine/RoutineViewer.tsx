@@ -166,7 +166,7 @@ export function RoutineViewer({
   const handleDrop = async () => {
     const subject = `${routineType.toLowerCase()} \`${database}\`.\`${routineName}\``;
     if (!(await confirmDrop(connectionId, subject))) return;
-    // Through the store, not api.executeQuery. The store is where the
+    // Through `resultStore.executeQuery`, not `runStatement`. The store is where the
     // production gate lives: on a connection marked production a destructive
     // statement raises the app's own confirmation before anything runs. Going
     // straight to the IPC layer skipped it, so dropping a routine on

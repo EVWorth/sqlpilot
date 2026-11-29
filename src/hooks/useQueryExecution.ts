@@ -19,8 +19,9 @@ import { useLiveConnectionIds } from "./useLiveConnectionIds";
  *
  * The centralizing that issue wanted does exist, one layer down: every
  * statement the app runs goes through `lib/run-statement.ts` or
- * `resultStore.executeQuery`, and nothing calls `api.executeQuery` directly
- * any more (#586). This hook sits above that and answers a narrower question —
+ * `resultStore.executeQuery` (#586), and both run through the backend's
+ * result store (docs/design/RESULT_STORE.md). This hook sits above that and
+ * answers a narrower question —
  * what would the Run button run?
  */
 export function useQueryExecution() {

@@ -9,9 +9,12 @@ vi.mock("../../../lib/tauri-api", () => ({
     getIndexes: vi.fn(),
     getForeignKeys: vi.fn(),
     getTableDdl: vi.fn(),
-    executeQuery: vi.fn(),
   },
 }));
+
+// What `runStatement` runs through: the store run and the read back, tested
+// in `stored-rows.test.ts`. It takes the arguments `api.executeQuery` took.
+vi.mock("../../../lib/stored-rows", () => ({ runReadingRows: vi.fn() }));
 
 vi.mock("../../../stores/resultStore", () => ({
   useResultStore: { getState: vi.fn() },
@@ -27,6 +30,7 @@ vi.mock("../../common/SQLPreviewDialog", () => ({
   ),
 }));
 
+import { runReadingRows } from "../../../lib/stored-rows";
 import { api } from "../../../lib/tauri-api";
 import { useResultStore } from "../../../stores/resultStore";
 
@@ -173,7 +177,7 @@ describe("TableDesigner", () => {
     });
 
     it("shows success message after creating table", async () => {
-      vi.mocked(api.executeQuery).mockResolvedValue([]);
+      vi.mocked(runReadingRows).mockResolvedValue([]);
 
       render(
         <TableDesigner connectionId="conn-1" database="testdb" />,
@@ -608,7 +612,7 @@ describe("TableDesigner", () => {
       await editAndSave();
 
       expect(useResultStore.getState().executeQuery).toHaveBeenCalled();
-      expect(api.executeQuery).not.toHaveBeenCalled();
+      expect(runReadingRows).not.toHaveBeenCalled();
     });
 
     it("sends one statement, not one per change", async () => {

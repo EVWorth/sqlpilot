@@ -8,9 +8,12 @@ const { confirmDropFn } = vi.hoisted(() => ({ confirmDropFn: vi.fn() }));
 vi.mock("../../../lib/tauri-api", () => ({
   api: {
     getRoutineDdl: vi.fn(),
-    executeQuery: vi.fn(),
   },
 }));
+
+// What `runStatement` runs through: the store run and the read back, tested
+// in `stored-rows.test.ts`. It takes the arguments `api.executeQuery` took.
+vi.mock("../../../lib/stored-rows", () => ({ runReadingRows: vi.fn() }));
 
 vi.mock("@monaco-editor/react", () => ({
   default: ({ value, language, options }: { value: string; language: string; options: Record<string, unknown> }) => (
@@ -36,6 +39,7 @@ vi.mock("../../../stores/resultStore", () => ({
   },
 }));
 
+import { runReadingRows } from "../../../lib/stored-rows";
 import { api } from "../../../lib/tauri-api";
 import { useEditorStore } from "../../../stores/editorStore";
 import { useResultStore } from "../../../stores/resultStore";
@@ -212,7 +216,7 @@ describe("dropping a routine", () => {
       "DROP PROCEDURE `testdb`.`test_sp`",
       "testdb",
     );
-    expect(api.executeQuery).not.toHaveBeenCalled();
+    expect(runReadingRows).not.toHaveBeenCalled();
   });
 
   it("asks in the app's own dialog rather than the browser's", async () => {

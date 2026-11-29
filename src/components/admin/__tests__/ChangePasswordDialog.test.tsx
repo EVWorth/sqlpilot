@@ -16,12 +16,14 @@ vi.mock("../../../stores/connectionStore", () => ({
 }));
 
 vi.mock("../../../lib/tauri-api", () => ({
-  api: {
-    executeQuery: vi.fn(),
-  },
+  api: {},
 }));
 
-import { api } from "../../../lib/tauri-api";
+// What `runStatement` runs through: the store run and the read back, tested
+// in `stored-rows.test.ts`. It takes the arguments `api.executeQuery` took.
+vi.mock("../../../lib/stored-rows", () => ({ runReadingRows: vi.fn() }));
+
+import { runReadingRows } from "../../../lib/stored-rows";
 
 const mockProps = {
   isOpen: true,
@@ -103,7 +105,7 @@ describe("ChangePasswordDialog", () => {
   });
 
   it("executes ALTER USER SQL and calls onClose on success", async () => {
-    vi.mocked(api.executeQuery).mockResolvedValue([]);
+    vi.mocked(runReadingRows).mockResolvedValue([]);
     render(<ChangePasswordDialog {...mockProps} />);
 
     const inputs = screen.getAllByDisplayValue("");
@@ -114,7 +116,7 @@ describe("ChangePasswordDialog", () => {
       fireEvent.click(screen.getByText("Change Password"));
     });
 
-    expect(api.executeQuery).toHaveBeenCalledWith(
+    expect(runReadingRows).toHaveBeenCalledWith(
       "conn-1",
       expect.stringContaining("ALTER USER"),
       // runStatement passes the database through (#586) and a row limit;
@@ -126,7 +128,7 @@ describe("ChangePasswordDialog", () => {
   });
 
   it("shows error on failure", async () => {
-    vi.mocked(api.executeQuery).mockRejectedValue("Password change failed");
+    vi.mocked(runReadingRows).mockRejectedValue("Password change failed");
     render(<ChangePasswordDialog {...mockProps} />);
 
     const inputs = screen.getAllByDisplayValue("");
@@ -157,7 +159,7 @@ describe("ChangePasswordDialog", () => {
   });
   /** Fill both password fields and press the button. */
   async function submit() {
-    vi.mocked(api.executeQuery).mockResolvedValue([]);
+    vi.mocked(runReadingRows).mockResolvedValue([]);
     render(<ChangePasswordDialog {...mockProps} />);
     const inputs = screen.getAllByDisplayValue("");
     fireEvent.change(inputs[0], { target: { value: "newpass" } });
@@ -185,7 +187,7 @@ describe("ChangePasswordDialog", () => {
       await waitFor(() => {
         expect(useProductionGuardStore.getState().pending).not.toBeNull();
       });
-      expect(api.executeQuery).not.toHaveBeenCalled();
+      expect(runReadingRows).not.toHaveBeenCalled();
     });
 
     it("changes nothing when the user declines", async () => {
@@ -195,7 +197,7 @@ describe("ChangePasswordDialog", () => {
       useProductionGuardStore.getState().answer(false);
 
       await waitFor(() => expect(useProductionGuardStore.getState().pending).toBeNull());
-      expect(api.executeQuery).not.toHaveBeenCalled();
+      expect(runReadingRows).not.toHaveBeenCalled();
     });
 
     it("changes it once the user confirms", async () => {
@@ -204,7 +206,7 @@ describe("ChangePasswordDialog", () => {
 
       useProductionGuardStore.getState().answer(true);
 
-      await waitFor(() => expect(api.executeQuery).toHaveBeenCalled());
+      await waitFor(() => expect(runReadingRows).toHaveBeenCalled());
     });
 
     it("does not ask on a connection that is not production", async () => {
@@ -212,7 +214,7 @@ describe("ChangePasswordDialog", () => {
 
       await submit();
 
-      await waitFor(() => expect(api.executeQuery).toHaveBeenCalled());
+      await waitFor(() => expect(runReadingRows).toHaveBeenCalled());
       expect(useProductionGuardStore.getState().pending).toBeNull();
     });
   });

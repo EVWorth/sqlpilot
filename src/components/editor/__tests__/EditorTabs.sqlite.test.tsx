@@ -2,15 +2,14 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { sqliteExecute, sqliteRunQuery, resultRelease, sqliteClose, sqliteOpen } = vi.hoisted(() => ({
-  sqliteExecute: vi.fn(),
+const { sqliteRunQuery, resultRelease, sqliteClose, sqliteOpen } = vi.hoisted(() => ({
   sqliteRunQuery: vi.fn(),
   resultRelease: vi.fn(),
   sqliteClose: vi.fn(),
   sqliteOpen: vi.fn(),
 }));
 vi.mock("../../../lib/tauri-api", () => ({
-  api: { sqliteExecute, sqliteRunQuery, resultRelease, sqliteClose, sqliteOpen },
+  api: { sqliteRunQuery, resultRelease, sqliteClose, sqliteOpen },
   CommandError: class CommandError extends Error {
     transaction?: string;
   },
@@ -44,8 +43,8 @@ const tab = (id: string, title: string, connectionId: string): EditorTab => ({
 });
 
 /**
- * What `sqlite_run_query` returns for a statement the grid ran: a handle to
- * its rows in the result store, here none.
+ * What `sqlite_run_query` returns for a statement the grid ran, or the
+ * rollback on close: a handle to its rows in the result store, here none.
  */
 const stored = (sql: string, inTransaction: boolean) => [{
   result_id: "r",
@@ -57,21 +56,6 @@ const stored = (sql: string, inTransaction: boolean) => [{
   execution_time_ms: 1,
   warnings: [],
   transaction: inTransaction ? "open" : "none",
-}];
-
-/** What `sqlite_execute` returns for one statement, as the rollback on close runs it. */
-const ran = (sql: string, inTransaction: boolean) => [{
-  query_id: "q",
-  statement_index: 0,
-  sql,
-  columns: [],
-  rows: [],
-  rows_affected: 0,
-  execution_time_ms: 1,
-  warnings: [],
-  rows_truncated: false,
-  truncation_reason: null,
-  in_transaction: inTransaction,
 }];
 
 const badges = () => screen.queryAllByText(", transaction open").length;
@@ -88,7 +72,6 @@ const badgeOn = (title: string) => {
  */
 describe("a SQLite file's shared transaction in the tab strip (#935)", () => {
   beforeEach(async () => {
-    sqliteExecute.mockReset();
     sqliteRunQuery.mockReset();
     resultRelease.mockReset().mockResolvedValue(undefined);
     sqliteClose.mockReset().mockResolvedValue(undefined);
@@ -134,20 +117,19 @@ describe("a SQLite file's shared transaction in the tab strip (#935)", () => {
     expect(screen.queryByText("Notes A")).toBeNull();
     // The transaction is still open, on the tab left on the file.
     expect(badgeOn("Notes B")).toBeInTheDocument();
-    // Nothing was rolled back: the BEGIN ran through the result store, and
-    // closing this tab sent nothing.
+    // Nothing was rolled back: the BEGIN is the only run, and closing this
+    // tab sent nothing.
     expect(sqliteRunQuery).toHaveBeenCalledTimes(1);
-    expect(sqliteExecute).not.toHaveBeenCalled();
 
     act(() => useEditorStore.getState().requestClose("close", "tab-b"));
     expect(screen.getByText("Close tab with an open transaction?")).toBeInTheDocument();
     expect(screen.getByText(/"Notes B" is the last tab on app\.db/)).toBeInTheDocument();
 
     // Confirming rolls the file's transaction back, as the button says.
-    sqliteExecute.mockResolvedValueOnce(ran("ROLLBACK", false));
+    sqliteRunQuery.mockResolvedValueOnce(stored("ROLLBACK", false));
     fireEvent.click(screen.getByText("Roll back and close"));
     expect(screen.queryByText("Notes B")).toBeNull();
-    expect(sqliteExecute).toHaveBeenLastCalledWith("lite-1", "ROLLBACK");
+    expect(sqliteRunQuery).toHaveBeenLastCalledWith("lite-1", "ROLLBACK");
     await vi.waitFor(() => expect(useTransactionStore.getState().openConnections).toEqual({}));
   });
 
@@ -184,10 +166,10 @@ describe("a SQLite file's shared transaction in the tab strip (#935)", () => {
     expect(screen.getByText("Close tab with an open transaction?")).toBeInTheDocument();
     expect(screen.getByText(new RegExp(`"${added.title}" is the last tab on app\\.db`))).toBeInTheDocument();
 
-    sqliteExecute.mockResolvedValueOnce(ran("ROLLBACK", false));
+    sqliteRunQuery.mockResolvedValueOnce(stored("ROLLBACK", false));
     fireEvent.click(screen.getByText("Roll back and close"));
     expect(screen.queryByText(added.title)).toBeNull();
-    expect(sqliteExecute).toHaveBeenLastCalledWith("lite-1", "ROLLBACK");
+    expect(sqliteRunQuery).toHaveBeenLastCalledWith("lite-1", "ROLLBACK");
     await vi.waitFor(() => expect(useTransactionStore.getState().openConnections).toEqual({}));
   });
 

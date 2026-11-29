@@ -1,7 +1,7 @@
 import { useEditorStore } from "../stores/editorStore";
 import { useTransactionStore } from "../stores/transactionStore";
 import type { EditorTab } from "../types";
-import type { TransactionState } from "./bindings";
+import type { ResultHandle, TransactionState } from "./bindings";
 import { api, CommandError } from "./tauri-api";
 
 /**
@@ -49,10 +49,16 @@ export function connectionsLeft(
 
 async function rollBack(connectionId: string) {
   try {
-    const results = await api.sqliteExecute(connectionId, "ROLLBACK");
-    const last = results[results.length - 1];
-    useTransactionStore.getState().setConnectionOpen(connectionId, last ? last.in_transaction : false);
+    // Through the result store like every other run. A ROLLBACK returns no
+    // rows, so nothing is stored, but the handles are released all the same:
+    // that is the store's contract, and a backend that did store something
+    // would otherwise keep it until the app closed.
+    const handles = await api.sqliteRunQuery(connectionId, "ROLLBACK");
+    releaseHandles(handles);
+    const last = handles[handles.length - 1];
+    useTransactionStore.getState().setConnectionOpen(connectionId, last ? last.transaction === "open" : false);
   } catch (e) {
+    if (e instanceof CommandError && e.completedHandles) releaseHandles(e.completedHandles);
     // Nothing here is worth interrupting the user over: the file may have
     // closed meanwhile. What the connection reported, when it did, still
     // stands, so a tab opened on the file later shows it.
@@ -61,6 +67,13 @@ async function rollBack(connectionId: string) {
     }
     console.warn(`Could not roll back the transaction on ${connectionId}`, e);
   }
+}
+
+/** Free what a run left in the result store; failing to is not worth reporting. */
+function releaseHandles(handles: readonly ResultHandle[]) {
+  const ids = handles.filter((h) => h.row_count > 0).map((h) => h.result_id);
+  if (ids.length === 0) return;
+  api.resultRelease(ids).catch((e: unknown) => console.warn("Could not release stored results", e));
 }
 
 let watching = false;
