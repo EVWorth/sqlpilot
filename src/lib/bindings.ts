@@ -1370,8 +1370,8 @@ export type QueryError_Deserialize = {
 	 *  Present whenever any result completed, including the rare failure at
 	 *  the first statement after it had already produced one (a procedure
 	 *  that returns a result set and then fails): a handle left out would be
-	 *  rows nobody could release. `None` otherwise, and from `execute_query`,
-	 *  and then left out of the payload.
+	 *  rows nobody could release. `None` otherwise, and then left out of the
+	 *  payload.
 	 */
 	completedHandles?: ResultHandle_Deserialize[] | null,
 	/**
@@ -1429,8 +1429,8 @@ export type QueryError_Serialize = {
 	 *  Present whenever any result completed, including the rare failure at
 	 *  the first statement after it had already produced one (a procedure
 	 *  that returns a result set and then fails): a handle left out would be
-	 *  rows nobody could release. `None` otherwise, and from `execute_query`,
-	 *  and then left out of the payload.
+	 *  rows nobody could release. `None` otherwise, and then left out of the
+	 *  payload.
 	 */
 	completedHandles?: ResultHandle_Serialize[] | null,
 	/**
