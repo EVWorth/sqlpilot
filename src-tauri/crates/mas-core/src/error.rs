@@ -1,4 +1,4 @@
-use crate::models::query::{QueryResult, ResultHandle};
+use crate::models::query::ResultHandle;
 use crate::query::TransactionState;
 use thiserror::Error;
 
@@ -56,12 +56,14 @@ pub enum CoreError {
     AtStatement {
         index: usize,
         source: Box<CoreError>,
-        /// What the statements before this one returned, in order, so a
-        /// script's earlier results are not lost with its error (#845).
-        /// Empty when the first statement failed, and from callers that do
-        /// not collect results. Whole results from a run that returns them,
-        /// handles from a run that writes to the result store.
-        completed: Completed,
+        /// The handles of the results the statements before this one wrote
+        /// to the result store, in order, so a script's earlier results are
+        /// not lost with its error (#845). Empty when nothing completed, and
+        /// from callers that do not collect results.
+        ///
+        /// Their rows are still in the store. Whoever receives the error
+        /// owns them, as it would the handles of a run that succeeded.
+        completed: Vec<ResultHandle>,
         /// Whether the editor session the run failed on is still inside a
         /// transaction, asked of the server after the failure (#917). `None`
         /// off a session, and when the server could not say.
@@ -79,32 +81,6 @@ pub enum CoreError {
 
     #[error(transparent)]
     Other(#[from] anyhow::Error),
-}
-
-/// What the statements before a failing one returned.
-///
-/// One or the other, never both: a run either returns its rows or writes
-/// them to the result store.
-#[derive(Debug)]
-pub enum Completed {
-    Results(Vec<QueryResult>),
-    /// The rows of these are still in the store. Whoever receives the error
-    /// owns them, as it would the handles of a run that succeeded.
-    Handles(Vec<ResultHandle>),
-}
-
-impl Completed {
-    /// Nothing completed, for callers that do not collect results.
-    pub fn none() -> Self {
-        Completed::Results(Vec::new())
-    }
-
-    pub fn is_empty(&self) -> bool {
-        match self {
-            Completed::Results(results) => results.is_empty(),
-            Completed::Handles(handles) => handles.is_empty(),
-        }
-    }
 }
 
 impl CoreError {
@@ -158,24 +134,18 @@ pub struct QueryError {
     // which every command returning it would otherwise trip.
     #[specta(type = Option<specta_typescript::Number>)]
     pub statement_index: Option<u32>,
-    /// The results of the statements that ran before the failing one, when a
-    /// run stopped at its second statement or later (#845).
+    /// The handles of the results that completed before the failure (#845).
+    /// Their rows are in the result store, and the caller releases them like
+    /// any other.
     ///
     /// The error used to be all a failed script returned, so the result of
-    /// every statement that succeeded before it was thrown away. `None` when
-    /// the first statement failed, and for failures outside a batch, and then
-    /// left out of the payload.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub completed_results: Option<Vec<QueryResult>>,
-    /// The same for a run that writes to the result store (`run_query`): the
-    /// handles of the results that completed before the failure. Their rows
-    /// are in the store, and the caller releases them like any other.
+    /// every statement that succeeded before it was thrown away.
     ///
     /// Present whenever any result completed, including the rare failure at
     /// the first statement after it had already produced one (a procedure
     /// that returns a result set and then fails): a handle left out would be
-    /// rows nobody could release. `None` otherwise, and from `execute_query`,
-    /// and then left out of the payload.
+    /// rows nobody could release. `None` otherwise, and then left out of the
+    /// payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_handles: Option<Vec<ResultHandle>>,
     /// Whether the editor session the run failed on is still inside a
@@ -206,14 +176,8 @@ impl QueryError {
         } = err
         {
             let mut reported = Self::from_core(source).at_statement(*index);
-            match completed {
-                Completed::Results(results) if *index > 0 && !results.is_empty() => {
-                    reported.completed_results = Some(results.clone());
-                }
-                Completed::Handles(handles) if !handles.is_empty() => {
-                    reported.completed_handles = Some(handles.clone());
-                }
-                _ => {}
+            if !completed.is_empty() {
+                reported.completed_handles = Some(completed.clone());
             }
             reported.transaction = *transaction;
             return reported;
@@ -234,7 +198,6 @@ impl QueryError {
                     code,
                     sql_state,
                     statement_index: None,
-                    completed_results: None,
                     completed_handles: None,
                     transaction: None,
                 }
@@ -245,7 +208,6 @@ impl QueryError {
                 code: None,
                 sql_state: None,
                 statement_index: None,
-                completed_results: None,
                 completed_handles: None,
                 transaction: None,
             },
@@ -264,7 +226,6 @@ impl QueryError {
                 // calls both "constraint failed".
                 code: Some(e.extended_code.unsigned_abs()),
                 sql_state: None,
-                completed_results: None,
                 completed_handles: None,
                 transaction: None,
             },
@@ -273,7 +234,6 @@ impl QueryError {
                 code: None,
                 sql_state: None,
                 statement_index: None,
-                completed_results: None,
                 completed_handles: None,
                 transaction: None,
             },
@@ -299,6 +259,7 @@ impl From<CoreError> for QueryError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::query::QueryResult;
 
     #[test]
     fn a_sqlite_failure_reports_its_extended_code() {
@@ -346,57 +307,6 @@ mod tests {
         }
     }
 
-    fn failed_at(index: usize, completed: Vec<QueryResult>) -> CoreError {
-        CoreError::AtStatement {
-            index,
-            source: Box::new(CoreError::Query("boom".into())),
-            completed: Completed::Results(completed),
-            transaction: None,
-        }
-    }
-
-    #[test]
-    fn a_failure_after_the_first_statement_carries_the_earlier_results() {
-        let completed = vec![count_result(0, "INSERT INTO t VALUES (1)")];
-        let reported = QueryError::from_core(&failed_at(1, completed));
-
-        assert_eq!(reported.statement_index, Some(1));
-        let carried = reported.completed_results.expect("earlier results kept");
-        assert_eq!(carried.len(), 1);
-        assert_eq!(carried[0].sql, "INSERT INTO t VALUES (1)");
-    }
-
-    #[test]
-    fn a_failure_at_the_first_statement_carries_no_results() {
-        let reported = QueryError::from_core(&failed_at(0, vec![]));
-        assert_eq!(reported.statement_index, Some(0));
-        assert!(reported.completed_results.is_none());
-    }
-
-    #[test]
-    fn a_failure_outside_a_batch_carries_no_results() {
-        let reported = QueryError::from_core(&CoreError::Query("boom".into()));
-        assert!(reported.completed_results.is_none());
-    }
-
-    #[test]
-    fn completed_results_serialise_under_the_name_the_frontend_reads() {
-        let completed = vec![count_result(0, "SELECT 1")];
-        let json = serde_json::to_value(QueryError::from_core(&failed_at(1, completed)))
-            .expect("serialises");
-
-        assert_eq!(json["statementIndex"], 1);
-        assert_eq!(json["completedResults"][0]["sql"], "SELECT 1");
-        assert_eq!(json["completedResults"][0]["statement_index"], 0);
-
-        let json =
-            serde_json::to_value(QueryError::from_core(&failed_at(0, vec![]))).expect("serialises");
-        assert!(
-            json.get("completedResults").is_none(),
-            "omitted when none: {json}"
-        );
-    }
-
     fn handle(index: usize, sql: &str) -> ResultHandle {
         ResultHandle {
             result_id: format!("r{index}"),
@@ -416,20 +326,18 @@ mod tests {
         CoreError::AtStatement {
             index,
             source: Box::new(CoreError::Query("boom".into())),
-            completed: Completed::Handles(handles),
+            completed: handles,
             transaction: None,
         }
     }
 
     #[test]
-    fn a_failed_store_run_carries_handles_and_no_results() {
+    fn a_failed_run_carries_the_handles_that_completed() {
         let reported = QueryError::from_core(&failed_with_handles(2, vec![handle(0, "SELECT 1")]));
-        assert!(reported.completed_results.is_none());
         let json = serde_json::to_value(&reported).expect("serialises");
         assert_eq!(json["statementIndex"], 2);
         assert_eq!(json["completedHandles"][0]["result_id"], "r0");
         assert_eq!(json["completedHandles"][0]["row_count"], 3);
-        assert!(json.get("completedResults").is_none(), "{json}");
     }
 
     #[test]
@@ -445,7 +353,6 @@ mod tests {
     fn completed_handles_are_omitted_when_there_are_none() {
         for err in [
             failed_with_handles(1, vec![]),
-            failed_at(1, vec![count_result(0, "SELECT 1")]),
             CoreError::Query("boom".into()),
         ] {
             let json = serde_json::to_value(QueryError::from_core(&err)).expect("serialises");
@@ -468,7 +375,7 @@ mod tests {
         let err = CoreError::AtStatement {
             index: 1,
             source: Box::new(CoreError::Query("boom".into())),
-            completed: Completed::Results(vec![count_result(0, "BEGIN")]),
+            completed: vec![handle(0, "BEGIN")],
             transaction: Some(TransactionState::Open),
         };
         let reported = QueryError::from_core(&err);
@@ -481,8 +388,8 @@ mod tests {
 
     #[test]
     fn transaction_state_is_omitted_when_unknown() {
-        let json =
-            serde_json::to_value(QueryError::from_core(&failed_at(1, vec![]))).expect("serialises");
+        let json = serde_json::to_value(QueryError::from_core(&failed_with_handles(1, vec![])))
+            .expect("serialises");
         assert!(json.get("transaction").is_none(), "omitted: {json}");
     }
 
@@ -491,7 +398,7 @@ mod tests {
         let err = CoreError::AtStatement {
             index: 2,
             source: Box::new(CoreError::Timeout("took too long".into())),
-            completed: Completed::none(),
+            completed: Vec::new(),
             transaction: None,
         };
         assert!(matches!(err.root(), CoreError::Timeout(_)));

@@ -7,7 +7,7 @@
 //! (docs/design/RESULT_STORE.md). The limit, the offset, the timeout,
 //! cancelling and the multi-statement rules live in the loop.
 
-use crate::error::{Completed, CoreError};
+use crate::error::CoreError;
 use crate::models::{ColumnMeta, ResultHandle, SqlValue, TruncationReason};
 use crate::query::executor::{columns_of, decode_row};
 use crate::query::grid_edits::TransactionState;
@@ -66,7 +66,7 @@ pub(crate) trait RowSink: Send {
     fn set_transaction(output: &mut Self::Output, state: Option<TransactionState>);
 
     /// What a failed run carries of the statements that finished before it.
-    fn completed(outputs: Vec<Self::Output>) -> Completed;
+    fn completed(outputs: Vec<Self::Output>) -> Vec<ResultHandle>;
 }
 
 /// Rows handed to the store in one transaction.
@@ -302,8 +302,8 @@ impl RowSink for StoreSink {
         output.transaction = state;
     }
 
-    fn completed(outputs: Vec<ResultHandle>) -> Completed {
-        Completed::Handles(outputs)
+    fn completed(outputs: Vec<ResultHandle>) -> Vec<ResultHandle> {
+        outputs
     }
 }
 
@@ -636,9 +636,6 @@ mod tests {
     #[test]
     fn completed_outputs_are_handles() {
         let handles = vec![StoreSink::new(open_store(MIB).1).finish_count(info(0), 1)];
-        match StoreSink::completed(handles) {
-            Completed::Handles(handles) => assert_eq!(handles.len(), 1),
-            Completed::Results(_) => panic!("handles became results"),
-        }
+        assert_eq!(StoreSink::completed(handles).len(), 1);
     }
 }

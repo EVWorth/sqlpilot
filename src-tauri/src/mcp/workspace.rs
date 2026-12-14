@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use mas_core::connection::{ConnectionManager, ConnectionStore, Route};
-use mas_core::error::{Completed, CoreError};
+use mas_core::error::CoreError;
 use mas_core::history::{HistoryEntry, HistoryQuery, HistoryStore};
 use mas_core::models::query::QueryResult;
 use mas_core::models::ResultHandle;
@@ -223,8 +223,7 @@ impl AppWorkspace {
             }),
             Err(e) => {
                 if let CoreError::AtStatement {
-                    completed: Completed::Handles(handles),
-                    ..
+                    completed: handles, ..
                 } = &e
                 {
                     drop(Held {

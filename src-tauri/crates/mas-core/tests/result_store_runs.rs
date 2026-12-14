@@ -8,7 +8,6 @@
 //! ```
 use chrono::Utc;
 use mas_core::connection::ConnectionManager;
-use mas_core::error::Completed;
 use mas_core::models::{ConnectionProfile, ResultHandle, SqlValue, TruncationReason};
 use mas_core::query::{CancelScope, QueryExecutor, TransactionState};
 use mas_core::results::{ResultStore, WindowRequest};
@@ -506,15 +505,10 @@ fn completed_handles(err: &CoreError) -> (Vec<ResultHandle>, QueryError) {
     let reported = QueryError::from_core(err);
     let handles = match err {
         CoreError::AtStatement {
-            completed: Completed::Handles(handles),
-            ..
+            completed: handles, ..
         } => handles.clone(),
-        other => panic!("not a statement failure with handles: {other:?}"),
+        other => panic!("not a statement failure: {other:?}"),
     };
-    assert!(
-        reported.completed_results.is_none(),
-        "a store run never carries whole results"
-    );
     (handles, reported)
 }
 
