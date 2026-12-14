@@ -19,7 +19,7 @@ regex = "1"
 # so a bump is one edit. Pinned separately in each, a bump that moved one and
 # not the other could not resolve (#736). The seven-day publish-age rule is
 # enforced by .cargo/config.toml (#225), not by this pin.
-rmcp = { version = "=3.10.0", features = ["server", "transport-streamable-http-server"] }
+rmcp = { version = "=3.12.1", features = ["server", "transport-streamable-http-server"] }
 # The result store (mas-core) orders and filters stored results with its own
 # collations and one scalar function, hence `collation` and `functions`.
 # `limits` reads and sets SQLite's run-time limits: the store checks the
@@ -70,7 +70,7 @@ mas-export = { path = "crates/mas-export" }
 mas-mcp = { version = "0.1.0", path = "crates/mas-mcp" }
 mas-sqlite = { path = "crates/mas-sqlite" }
 mas-update = { path = "crates/mas-update" }
-rfd = "0.17"
+rfd = "0.18"
 rmcp = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -88,7 +88,7 @@ tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-dbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rust"] }
+dbus-secret-service-keyring-store = { version = "1.1.0", features = ["crypto-rust"] }
 linux-keyutils-keyring-store = "1.0"
 
 [target.'cfg(target_os = "windows")'.dependencies]
