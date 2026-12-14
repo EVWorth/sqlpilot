@@ -322,7 +322,7 @@ function write(sql: string, index: number): SqliteQueryResult {
 const isQueryError = (e: unknown): e is QueryError =>
   typeof e === "object" && e !== null && "message" in e && "statementIndex" in e;
 
-/** A SQLite result in the shared shape, as `completedResults` carries it. */
+/** A SQLite result in the shared shape, as the result store keeps it. */
 const shared = ({ in_transaction, ...r }: SqliteQueryResult): QueryResult => ({
   ...r,
   columns: r.columns.map((c) => ({ ...c })),
@@ -358,7 +358,10 @@ async function runScript({ connectionId, sql, limit, offset }: Args): Promise<Sq
     } catch (e) {
       if (!isQueryError(e)) throw e;
       const transaction = openTransactions.has(id) ? "open" : "none";
-      fail({ ...e, ...(results.length > 0 ? { completedResults: results.map(shared) } : {}), transaction });
+      // What ran before it is in the store, for the caller to read and
+      // release.
+      const completed = results.map((r) => storedHandle(shared(r)));
+      fail({ ...e, ...(completed.length > 0 ? { completedHandles: completed } : {}), transaction });
     }
   }
   return results;
@@ -385,17 +388,8 @@ export const sqliteHandlers: Handlers = {
 
   sqlite_list: () => [...sessions.keys()],
 
-  sqlite_run_query: async (args: Args): Promise<ResultHandle_Serialize[]> => {
-    try {
-      return (await runScript(args)).map((r) => storedHandle(shared(r)));
-    } catch (e) {
-      // The same failure, with the statements that ran before it as handles:
-      // their rows are in the store, for the caller to read and release.
-      if (!isQueryError(e) || !e.completedResults) throw e;
-      const { completedResults, ...error } = e;
-      return fail({ ...error, completedHandles: completedResults.map(storedHandle) });
-    }
-  },
+  sqlite_run_query: async (args: Args): Promise<ResultHandle_Serialize[]> =>
+    (await runScript(args)).map((r) => storedHandle(shared(r))),
 
   sqlite_get_tables: ({ connectionId }: Args): SqliteTableInfo[] => {
     session(connectionId);

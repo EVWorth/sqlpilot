@@ -144,7 +144,6 @@ describe("run_query", () => {
       }),
     );
     expect(error).toMatchObject({ code: 1146, statementIndex: 1 });
-    expect(error).not.toHaveProperty("completedResults");
     const completed = (error as { completedHandles?: ResultHandle_Serialize[] }).completedHandles ?? [];
     expect(completed.map((h) => h.statement_index)).toEqual([0]);
     // Their rows are in the store, to read and to release.

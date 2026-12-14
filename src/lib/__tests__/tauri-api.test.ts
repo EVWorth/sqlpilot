@@ -581,26 +581,11 @@ describe("result store commands", () => {
       completedHandles: [handle],
       transaction: "open",
     });
-    // Rows never come back on this path.
-    expect(error.completedResults).toBeUndefined();
   });
 
   it("a failed runQuery with nothing completed has no completedHandles", async () => {
     invokeMock.mockRejectedValue({ message: "nope", code: 1064, sqlState: "42000", statementIndex: 0 });
     const error = await api.runQuery("conn-1", "SELEC 1").catch((e: unknown) => e);
-    expect(error.completedHandles).toBeUndefined();
-  });
-
-  it("a failure that carries completedResults keeps them, and no handles", async () => {
-    invokeMock.mockRejectedValue({
-      message: "nope",
-      code: 1146,
-      sqlState: "42S02",
-      statementIndex: 1,
-      completedResults: [queryResult],
-    });
-    const error = await api.runQuery("conn-1", "SELECT 1; SELECT * FROM nope").catch((e: unknown) => e);
-    expect(error.completedResults).toEqual([queryResult]);
     expect(error.completedHandles).toBeUndefined();
   });
 
@@ -751,7 +736,6 @@ describe("result store commands", () => {
       transaction: "open",
     });
     expect(error.sqlState).toBeUndefined();
-    expect(error.completedResults).toBeUndefined();
   });
 
   it("resultCell calls invoke with the row id and column", async () => {

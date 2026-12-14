@@ -1,7 +1,7 @@
 mod common;
 use chrono::Utc;
 use common::Collect;
-use mas_core::connection::ConnectionManager;
+use mas_core::connection::{ConnectionManager, Route};
 use mas_core::error::CoreError;
 use mas_core::models::ConnectionProfile;
 use mas_core::query::QueryExecutor;
@@ -223,16 +223,14 @@ async fn a_script_that_times_out_keeps_what_ran_before_it() {
     let executor = QueryExecutor::new(manager.clone());
     let info = manager.connect(&profile(Some(1))).await.unwrap();
 
-    let err = executor
-        .collect(
+    let (err, completed) = executor
+        .collect_failure_in(
+            Route::Interactive,
             &info.id,
             "SELECT 'first' AS label; SELECT SLEEP(5); SELECT 'never'",
             None,
-            None,
-            None,
         )
-        .await
-        .expect_err("the second statement runs past the timeout");
+        .await;
 
     assert!(matches!(err.root(), CoreError::Timeout(_)), "got {err:?}");
     let reported = mas_core::QueryError::from_core(&err);
@@ -242,10 +240,7 @@ async fn a_script_that_times_out_keeps_what_ran_before_it() {
         "still says it timed out: {}",
         reported.message
     );
-    let completed = reported
-        .completed_results
-        .expect("the first statement's result is kept");
-    assert_eq!(completed.len(), 1);
+    assert_eq!(completed.len(), 1, "the first statement's result is kept");
     assert_eq!(completed[0].statement_index, 0);
     assert_eq!(
         completed[0].rows,

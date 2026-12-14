@@ -170,7 +170,6 @@ describe("sqlite_run_query", () => {
     const e = await failed("BEGIN; SELECT * FROM settings; SELECT * FROM missing");
     expect(e).toMatchObject({ statementIndex: 2, transaction: "open" });
     expect(e.message).toMatch(/no such table: missing/);
-    expect(e).not.toHaveProperty("completedResults");
     const completed = e.completedHandles ?? [];
     expect(completed.map((h) => [h.statement_index, h.transaction])).toEqual([[0, "open"], [1, "open"]]);
     expect(completed[1].row_count).toBeGreaterThan(0);

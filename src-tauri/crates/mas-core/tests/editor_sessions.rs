@@ -584,21 +584,18 @@ async fn a_failed_run_on_a_session_keeps_what_ran_before_it() {
     let (manager, executor, id) = connect(5).await;
     let tab = "tab-failed-completed";
 
-    let err = run(
-        &executor,
-        &id,
-        tab,
-        "SELECT 41 + 1; SELECT * FROM definitely_not_a_table",
-    )
-    .await
-    .expect_err("the second statement fails");
+    let (err, completed) = executor
+        .collect_failure_in(
+            Route::Session(tab.to_string()),
+            &id,
+            "SELECT 41 + 1; SELECT * FROM definitely_not_a_table",
+            Some("test_db".to_string()),
+        )
+        .await;
 
     let reported = mas_core::QueryError::from_core(&err);
     assert_eq!(reported.statement_index, Some(1));
-    let completed = reported
-        .completed_results
-        .expect("the first result is kept");
-    assert_eq!(completed.len(), 1);
+    assert_eq!(completed.len(), 1, "the first result is kept");
     assert_eq!(scalar(&completed), "42");
 
     manager.close_session(&id, tab).await;

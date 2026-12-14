@@ -36,7 +36,6 @@ vi.mock("../../lib/tauri-api", () => ({
     code?: number;
     sqlState?: string;
     statementIndex?: number;
-    completedResults?: unknown[];
     completedHandles?: unknown[];
     transaction?: string;
     constructor(
@@ -45,7 +44,6 @@ vi.mock("../../lib/tauri-api", () => ({
         code?: number | null;
         sqlState?: string | null;
         statementIndex?: number | null;
-        completedResults?: unknown[];
         completedHandles?: unknown[];
         transaction?: string | null;
       },
@@ -56,7 +54,6 @@ vi.mock("../../lib/tauri-api", () => ({
       if (fields?.code != null) this.code = fields.code;
       if (fields?.sqlState != null) this.sqlState = fields.sqlState;
       if (fields?.statementIndex != null) this.statementIndex = fields.statementIndex;
-      if (fields?.completedResults) this.completedResults = fields.completedResults;
       if (fields?.completedHandles) this.completedHandles = fields.completedHandles;
       if (fields?.transaction) this.transaction = fields.transaction;
     }

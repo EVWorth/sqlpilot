@@ -1093,9 +1093,10 @@ async function runScript(args: Args): Promise<QueryResult_Serialize[]> {
       }
       results.push(r);
     } catch (e) {
-      // What ran before the failing statement rides along, as the backend
-      // sends it (#845), and a tab's session says whether a transaction is
-      // still open (#917).
+      // What ran before the failing statement rides along as handles, as
+      // the backend sends it (#845): their rows are in the store, for the
+      // caller to read and release. A tab's session says whether a
+      // transaction is still open (#917).
       if (!isQueryError(e)) throw e;
       const session = tabSession(args.session);
       const transaction = session && e.statementIndex !== null
@@ -1104,7 +1105,7 @@ async function runScript(args: Args): Promise<QueryResult_Serialize[]> {
       if (results.length > 0 || transaction) {
         fail({
           ...e,
-          ...(results.length > 0 ? { completedResults: results } : {}),
+          ...(results.length > 0 ? { completedHandles: results.map(storeResult) } : {}),
           ...(transaction ? { transaction } : {}),
         });
       }
@@ -1120,17 +1121,7 @@ async function runScript(args: Args): Promise<QueryResult_Serialize[]> {
 }
 
 export const queryHandlers: Handlers = {
-  run_query: async (args): Promise<ResultHandle_Serialize[]> => {
-    try {
-      return (await runScript(args)).map(storeResult);
-    } catch (e) {
-      // The same failure, with the statements that ran before it as handles:
-      // their rows are in the store, for the caller to read and release.
-      if (!isQueryError(e) || !e.completedResults) throw e;
-      const { completedResults, ...error } = e;
-      return fail({ ...error, completedHandles: (completedResults as QueryResult_Serialize[]).map(storeResult) });
-    }
-  },
+  run_query: async (args): Promise<ResultHandle_Serialize[]> => (await runScript(args)).map(storeResult),
 
   explain_query: async (args): Promise<ExplainResponse_Serialize> => {
     const { ctx, readOnly } = contextFor(args.connectionId, args.database, { structured: false });

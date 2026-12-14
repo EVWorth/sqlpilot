@@ -1360,19 +1360,12 @@ export type QueryError_Deserialize = {
 	 */
 	statementIndex: number | null,
 	/**
-	 *  The results of the statements that ran before the failing one, when a
-	 *  run stopped at its second statement or later (#845).
+	 *  The handles of the results that completed before the failure (#845).
+	 *  Their rows are in the result store, and the caller releases them like
+	 *  any other.
 	 * 
 	 *  The error used to be all a failed script returned, so the result of
-	 *  every statement that succeeded before it was thrown away. `None` when
-	 *  the first statement failed, and for failures outside a batch, and then
-	 *  left out of the payload.
-	 */
-	completedResults?: QueryResult_Deserialize[] | null,
-	/**
-	 *  The same for a run that writes to the result store (`run_query`): the
-	 *  handles of the results that completed before the failure. Their rows
-	 *  are in the store, and the caller releases them like any other.
+	 *  every statement that succeeded before it was thrown away.
 	 * 
 	 *  Present whenever any result completed, including the rare failure at
 	 *  the first statement after it had already produced one (a procedure
@@ -1426,19 +1419,12 @@ export type QueryError_Serialize = {
 	 */
 	statementIndex: number | null,
 	/**
-	 *  The results of the statements that ran before the failing one, when a
-	 *  run stopped at its second statement or later (#845).
+	 *  The handles of the results that completed before the failure (#845).
+	 *  Their rows are in the result store, and the caller releases them like
+	 *  any other.
 	 * 
 	 *  The error used to be all a failed script returned, so the result of
-	 *  every statement that succeeded before it was thrown away. `None` when
-	 *  the first statement failed, and for failures outside a batch, and then
-	 *  left out of the payload.
-	 */
-	completedResults?: QueryResult_Serialize[] | null,
-	/**
-	 *  The same for a run that writes to the result store (`run_query`): the
-	 *  handles of the results that completed before the failure. Their rows
-	 *  are in the store, and the caller releases them like any other.
+	 *  every statement that succeeded before it was thrown away.
 	 * 
 	 *  Present whenever any result completed, including the rare failure at
 	 *  the first statement after it had already produced one (a procedure

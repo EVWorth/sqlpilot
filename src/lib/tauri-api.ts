@@ -57,14 +57,8 @@ export class CommandError extends Error {
   /** Which statement of a multi-statement run failed, zero-based (#845). */
   readonly statementIndex?: number;
   /**
-   * The results of the statements that ran before the failing one, when the
-   * backend reports them, so a script's earlier results are not lost with
-   * its error (#845).
-   */
-  readonly completedResults?: QueryResult[];
-  /**
-   * The same for a run that keeps its rows in the backend (`runQuery`): the
-   * handles of the statements that ran before the failing one. Their rows
+   * The handles of the statements that ran before the failing one, so a
+   * script's earlier results are not lost with its error (#845). Their rows
    * are in the result store, and the caller releases them like any other.
    */
   readonly completedHandles?: ResultHandle_Serialize[];
@@ -80,7 +74,6 @@ export class CommandError extends Error {
       code?: number | null;
       sqlState?: string | null;
       statementIndex?: number | null;
-      completedResults?: unknown;
       completedHandles?: unknown;
       transaction?: TransactionState | null;
     },
@@ -91,7 +84,6 @@ export class CommandError extends Error {
     if (fields?.code != null) this.code = fields.code;
     if (fields?.sqlState != null) this.sqlState = fields.sqlState;
     if (fields?.statementIndex != null) this.statementIndex = fields.statementIndex;
-    if (Array.isArray(fields?.completedResults)) this.completedResults = fields.completedResults as QueryResult[];
     if (Array.isArray(fields?.completedHandles)) {
       this.completedHandles = fields.completedHandles as ResultHandle_Serialize[];
     }

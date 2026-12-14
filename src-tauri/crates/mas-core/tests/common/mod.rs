@@ -11,7 +11,6 @@
 #![allow(dead_code)]
 
 use mas_core::connection::Route;
-use mas_core::error::Completed;
 use mas_core::models::{QueryResult, ResultHandle};
 use mas_core::query::QueryExecutor;
 use mas_core::results::ResultStore;
@@ -65,6 +64,17 @@ pub trait Collect {
         limit: Option<u64>,
         offset: Option<u64>,
     ) -> Result<Vec<QueryResult>, CoreError>;
+
+    /// `run_in` on `route`, for a run expected to fail: its error, and the
+    /// results that completed before the failure, read back whole from the
+    /// handles the error carries. Panics if the run succeeds.
+    async fn collect_failure_in(
+        &self,
+        route: Route,
+        connection_id: &str,
+        sql: &str,
+        database: Option<String>,
+    ) -> (CoreError, Vec<QueryResult>);
 }
 
 impl Collect for QueryExecutor {
@@ -130,39 +140,39 @@ impl Collect for QueryExecutor {
             .await;
         read_back(&store, ran)
     }
+
+    async fn collect_failure_in(
+        &self,
+        route: Route,
+        connection_id: &str,
+        sql: &str,
+        database: Option<String>,
+    ) -> (CoreError, Vec<QueryResult>) {
+        let store = store();
+        let err = self
+            .run_in(route, connection_id, sql, database, None, None, &store)
+            .await
+            .expect_err("the run fails");
+        let completed = match &err {
+            CoreError::AtStatement { completed, .. } => whole(&store, completed),
+            _ => Vec::new(),
+        };
+        (err, completed)
+    }
 }
 
 fn store() -> Arc<ResultStore> {
     Arc::new(ResultStore::in_memory(BUDGET).expect("a test result store"))
 }
 
-/// Every result of a run read back whole and released. A failure keeps its
-/// shape, with what completed before it read back as whole results.
+/// Every result of a run read back whole and released. A failure is
+/// returned as it is; the results that completed before it are released
+/// with the store. To read them, use `collect_failure_in`.
 fn read_back(
     store: &ResultStore,
     ran: Result<Vec<ResultHandle>, CoreError>,
 ) -> Result<Vec<QueryResult>, CoreError> {
-    match ran {
-        Ok(handles) => Ok(whole(store, &handles)),
-        Err(CoreError::AtStatement {
-            index,
-            source,
-            completed,
-            transaction,
-        }) => {
-            let completed = match completed {
-                Completed::Handles(handles) => Completed::Results(whole(store, &handles)),
-                other => other,
-            };
-            Err(CoreError::AtStatement {
-                index,
-                source,
-                completed,
-                transaction,
-            })
-        }
-        Err(other) => Err(other),
-    }
+    ran.map(|handles| whole(store, &handles))
 }
 
 fn whole(store: &ResultStore, handles: &[ResultHandle]) -> Vec<QueryResult> {
