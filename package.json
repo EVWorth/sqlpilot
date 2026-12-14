@@ -15,6 +15,9 @@
     "test:unit:watch": "vitest",
     "test:browser": "vitest run --config vitest.browser.config.ts"
   },
+  "overrides": {
+    "dompurify": "^3.5.1"
+  },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",
     "@tailwindcss/postcss": "^4.3.5",
