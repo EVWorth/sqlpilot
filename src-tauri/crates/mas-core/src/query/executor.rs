@@ -1,5 +1,5 @@
 use crate::connection::{ConnectionManager, Route};
-use crate::error::{Completed, CoreError};
+use crate::error::CoreError;
 use crate::models::{ColumnMeta, ResultHandle, SqlValue, TruncationReason};
 use crate::query::grid_edits::{transaction_state, TransactionState};
 use crate::query::in_flight::{InFlightMap, InFlightTicket, InFlightTracker};
@@ -88,7 +88,7 @@ impl QueryExecutor {
     ///
     /// The caller owns the returned results and releases them with
     /// [`ResultStore::release`]. That includes the handles a failed run
-    /// carries in its error ([`Completed::Handles`]).
+    /// carries in its error (`CoreError::AtStatement`'s `completed`).
     // `sql` is never recorded as an argument: it can carry a password (#875).
     // The routed span below logs a redacted preview.
     #[tracing::instrument(skip(self, sql, store), fields(connection_id = %connection_id, statement_count))]
@@ -733,7 +733,7 @@ const FAILURE_PROBE_BOUND: std::time::Duration = std::time::Duration::from_secs(
 async fn tag_statement(
     index: Option<usize>,
     source: CoreError,
-    completed: Completed,
+    completed: Vec<ResultHandle>,
     route: &Route,
     pool: &sqlx::MySqlPool,
 ) -> CoreError {

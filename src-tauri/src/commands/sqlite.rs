@@ -267,7 +267,6 @@ fn sqlite_query_error(err: &mas_sqlite::error::SqliteError) -> mas_core::QueryEr
             code: None,
             sql_state: None,
             statement_index: None,
-            completed_results: None,
             completed_handles: None,
             transaction: None,
         },
@@ -433,7 +432,6 @@ mod tests {
         let json = serde_json::to_value(&reported).expect("serialises");
         assert_eq!(json["statementIndex"], 1);
         assert_eq!(json["completedHandles"][0]["statement_index"], 0);
-        assert!(json.get("completedResults").is_none());
     }
 
     #[tokio::test]
@@ -442,7 +440,6 @@ mod tests {
         let reported = fail(&executor, "SELECT * FROM missing; SELECT 1").await;
         assert_eq!(reported.statement_index, Some(0));
         assert!(reported.completed_handles.is_none());
-        assert!(reported.completed_results.is_none());
     }
 
     #[tokio::test]
@@ -718,7 +715,6 @@ mod tests {
             reported.transaction,
             Some(mas_core::query::TransactionState::Open)
         );
-        assert!(reported.completed_results.is_none());
         let completed = reported.completed_handles.clone().expect("handles kept");
         assert_eq!(completed.len(), 2);
         assert_eq!(completed[0].row_count, 3);
@@ -739,7 +735,6 @@ mod tests {
         assert_eq!(json["statementIndex"], 2);
         assert_eq!(json["completedHandles"][0]["row_count"], 3);
         assert_eq!(json["transaction"], "open");
-        assert!(json.get("completedResults").is_none());
 
         // Releasing what the error carried leaves the store empty.
         let ids: Vec<String> = completed.into_iter().map(|h| h.result_id).collect();
