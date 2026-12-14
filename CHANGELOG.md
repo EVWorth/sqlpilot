@@ -1,3 +1,13 @@
+## v1.7.2 (2026-12-14)
+
+### Fix
+
+- **deps**: clear npm audit vulnerabilities (#1025)
+
+### Refactor
+
+- drop the unused completed_results field (#1030)
+
 ## v1.7.1 (2026-11-29)
 
 ### Refactor
