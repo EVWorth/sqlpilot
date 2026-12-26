@@ -27,6 +27,14 @@ SHA, `mergeable_state`, and its check runs on the head SHA.
 | The dprint plugin PR                   | Opened by Actions, so CI never runs on it. If it is behind `dev`, run `dprint-update.yml` on `dev` (`workflow_dispatch`); it rebuilds the same branch and PR. Then check it out in a worktree and run `npx dprint check --list-different` and `npm run type-check` there, and confirm each plugin version in `dprint.json` is at least 7 days old. Merge if clean. |
 | A major version                        | CI must be green, and read the release notes linked in the PR for breaking changes that the tests would not show (config formats, removed options, runtime behaviour).                                                                                                                                                                                             |
 
+### Green is only as good as its date
+
+The audit jobs compare against advisories that change daily, and a green check
+keeps its old answer. dprint 0.67.1 was merged on checks from the day before
+its malware advisory came out. If a PR's **npm Audit** or **cargo Audit** ran
+more than a day ago, run that CI run again (`gh run rerun <run-id>`) and wait
+for it before merging.
+
 ## 3. Merge order
 
 1. GitHub Actions bumps (one workflow file each; confirm the pinned SHA is
@@ -38,6 +46,10 @@ SHA, `mergeable_state`, and its check runs on the head SHA.
 After each merge that touches `package-lock.json` or `src-tauri/Cargo.lock`,
 the other PRs touching that file go stale: update each one's branch and wait
 for green before merging the next.
+
+After the last merge, read the CI run on `dev` itself
+(`gh run list -b dev -e push -w CI -L 1`). If it is red, fix that before
+anything else.
 
 ### Updating a Dependabot branch
 
@@ -64,6 +76,10 @@ version the working tree's lockfiles add over `dev` that is under 7 days old.
 CI runs the same script as the **Dependency age** job. In a cloud container,
 npm may be older than the version `.node-version` pins and ignore `.npmrc`'s
 `min-release-age`, so run this before committing any lockfile change.
+
+A new worktree has no `node_modules`, and the commit hook's unit tests fail
+without them. Run `npm audit --audit-level=critical`, then `npm ci`, before the
+first commit there.
 
 ## 5. Report
 
