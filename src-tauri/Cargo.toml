@@ -19,7 +19,7 @@ regex = "1"
 # so a bump is one edit. Pinned separately in each, a bump that moved one and
 # not the other could not resolve (#736). The seven-day publish-age rule is
 # enforced by .cargo/config.toml (#225), not by this pin.
-rmcp = { version = "=3.13.0", features = ["server", "transport-streamable-http-server"] }
+rmcp = { version = "=3.16.0", features = ["server", "transport-streamable-http-server"] }
 # The result store (mas-core) orders and filters stored results with its own
 # collations and one scalar function, hence `collation` and `functions`.
 # `limits` reads and sets SQLite's run-time limits: the store checks the
