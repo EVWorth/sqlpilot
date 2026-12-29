@@ -1,15 +1,13 @@
 #!/usr/bin/env node
 // scripts/test-check-dependency-age.mjs
 //
-// Tests for check-dependency-age.mjs, offline: the registries and the GitHub
-// API are stubbed. Run with `node --test scripts/test-check-dependency-age.mjs`.
+// Tests for check-dependency-age.mjs, offline: the npm registry and the
+// GitHub API are stubbed. Run with `node --test scripts/test-check-dependency-age.mjs`.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   added,
-  cargoPackages,
-  cratePublished,
   EXCEPTION_LABEL,
   hasExceptionLabel,
   npmPackages,
@@ -36,31 +34,6 @@ test("npm: registry packages, nested ones included, and nothing else", () => {
     { name: "@vitest/browser", version: "5.1.0" },
     { name: "b", version: "2.0.0" },
   ]);
-});
-
-test("cargo: crates.io packages only", () => {
-  const lock = `version = 4
-
-[[package]]
-name = "rusqlite"
-version = "0.42.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "abc"
-
-[[package]]
-name = "mas-core"
-version = "0.1.0"
-
-[[package]]
-name = "sqlx-sqlite"
-version = "0.9.0"
-
-[[package]]
-name = "forked"
-version = "1.0.0"
-source = "git+https://github.com/x/forked#abc"
-`;
-  assert.deepEqual(cargoPackages(lock), [{ name: "rusqlite", version: "0.42.0" }]);
 });
 
 test("added: only versions the base did not have, once each", () => {
@@ -112,19 +85,8 @@ test("npmPublished reads the version's time, escaping a scope", async () => {
   assert.equal(await npmPublished("@vitest/browser", "9.9.9", fetchStub), null);
 });
 
-test("cratePublished sends a user agent and reads created_at", async () => {
-  let headers;
-  const fetchStub = async (_u, init) => {
-    headers = init.headers;
-    return response(200, { version: { created_at: "2026-11-11T00:00:00Z" } });
-  };
-  const when = await cratePublished("rusqlite", "0.42.0", fetchStub);
-  assert.ok(headers["user-agent"]);
-  assert.equal(when.toISOString(), "2026-11-11T00:00:00.000Z");
-});
-
 test("a registry error is an error, not a pass", async () => {
-  await assert.rejects(() => cratePublished("x", "1.0.0", async () => response(503, {})), /503/);
+  await assert.rejects(() => npmPublished("x", "1.0.0", async () => response(503, {})), /503/);
 });
 
 test("the exception label is read from the API, and absent without a PR", async () => {

@@ -17,7 +17,7 @@ chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
 # Pinned exactly, here only: the app crate and crates/mas-mcp both inherit it,
 # so a bump is one edit. Pinned separately in each, a bump that moved one and
-# not the other could not resolve (#736). The seven-day publish-age rule is
+# not the other could not resolve (#736). The publish-age rule is
 # enforced by .cargo/config.toml (#225), not by this pin.
 rmcp = { version = "=3.16.0", features = ["server", "transport-streamable-http-server"] }
 # The result store (mas-core) orders and filters stored results with its own

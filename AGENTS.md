@@ -80,13 +80,14 @@ and don't report one as passing that you didn't run.
 8. **Lockfiles are generated.** A dependency change in `package.json` needs a
    regenerated `package-lock.json` (lefthook blocks it otherwise). Never
    hand-edit `*.lock` files.
-9. **New dependencies wait a week.** Dependabot's cooldown holds bumps for 7
-   days, and so do `.npmrc` (`min-release-age=7`) and, for every Cargo run in
-   `src-tauri/`, `src-tauri/.cargo/config.toml`. CI's **Dependency age** job
-   (`scripts/check-dependency-age.mjs`) fails any PR whose lockfiles add a
-   younger version, however it got there. A security fix younger than that
-   goes in with the override documented in the Cargo config, and the PR is
-   labelled `dependency-age-exception`.
+9. **New dependencies wait: crates 2 days, npm packages 7.** Cargo enforces
+   its own limit on every run in `src-tauri/`
+   (`src-tauri/.cargo/config.toml`, which documents the override for an urgent
+   security fix). For npm it is `.npmrc` (`min-release-age=7`), and CI's
+   **Dependency age** job (`scripts/check-dependency-age.mjs`) fails any PR
+   whose `package-lock.json` adds a younger version, however it got there; an
+   urgent security fix gets the label `dependency-age-exception`. Dependabot's
+   cooldowns match, except that Tauri crates wait 7 days with their npm half.
 10. **There is no E2E suite.** It could not drive a Tauri window and was
     removed. `src/lib/__tests__/tauri-command-contract.test.ts` covers the
     Rust↔JS command contract.
