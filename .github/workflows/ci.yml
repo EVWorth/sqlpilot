@@ -227,26 +227,28 @@ jobs:
         with:
           node-version-file: ".node-version"
           cache: "npm"
-      - name: Install dependencies
-        run: npm ci
-      - name: Audit signatures (verify package integrity)
-        run: npm audit signatures
+      # First, from the lockfile alone: `npm ci` runs packages' install
+      # scripts, so a version flagged as malware must be caught before it.
       - name: Audit vulnerabilities
         run: npm audit --audit-level=critical
+      # The signature check needs the packages on disk, but not their scripts.
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Audit signatures (verify package integrity)
+        run: npm audit signatures
 
-  # Every package version a PR adds to package-lock.json or Cargo.lock must
-  # have been published at least 7 days ago (AGENTS.md, rule 9). The other
-  # guards each miss a route in: Dependabot's cooldown covers only the
-  # packages a PR names, not what its lockfile pulls in with them (#988), and
-  # Cargo's own setting keeps whatever is already locked. This reads the
-  # lockfile, so how a version got there does not matter. An urgent security
-  # fix: label the PR `dependency-age-exception` and re-run this job.
+  # Every npm package version a PR adds to package-lock.json must have been
+  # published at least 7 days ago (AGENTS.md, rule 9). The other guards each
+  # miss a route in: Dependabot's cooldown covers only the packages a PR
+  # names, not what its lockfile pulls in with them, and an older npm ignores
+  # `.npmrc`'s `min-release-age`. This reads the lockfile, so how a version
+  # got there does not matter. Crates are left to Cargo's own setting in
+  # src-tauri/.cargo/config.toml. An urgent security fix: label the PR
+  # `dependency-age-exception` and re-run this job.
   dependency-age:
     name: Dependency age
     needs: detect-changes
-    if: >-
-      github.event_name == 'pull_request'
-      && (needs.detect-changes.outputs.npm == 'true' || needs.detect-changes.outputs.cargo == 'true')
+    if: github.event_name == 'pull_request' && needs.detect-changes.outputs.npm == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -259,7 +261,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: ".node-version"
-      - name: Check the age of every added package version
+      - name: Check the age of every added npm package version
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}

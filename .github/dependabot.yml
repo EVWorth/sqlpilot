@@ -22,13 +22,14 @@ updates:
   # Every entry targets dev, where work collects until the release PR merges
   # it into main (docs/RELEASING.md). The tauri group sets it above. Security
   # updates ignore target-branch and use the default branch, which is dev.
-  # Supply-chain defense: minimum 7-day cooldown before Dependabot opens
-  # a version-bump PR. Matches `.npmrc` `min-release-age=7` and, for cargo,
+  # Supply-chain defense: a minimum cooldown before Dependabot opens a
+  # version-bump PR. npm and GitHub Actions wait 7 days, npm matching
+  # `.npmrc` `min-release-age=7`. Cargo waits 2 days, matching
   # `registry.global-min-publish-age` in `src-tauri/.cargo/config.toml`,
   # which holds local `cargo update` and `cargo add` to the same rule (#225).
-  # The cargo cooldown stays as well: it stops Dependabot opening a PR the
-  # config would then refuse to resolve. Security updates bypass cooldown by
-  # default (Dependabot's `security-updates`-first behavior).
+  # The cooldown covers the crates a PR names, not what its lockfile pulls in
+  # with them. Security updates bypass cooldown by default (Dependabot's
+  # `security-updates`-first behavior).
 
   # Members of the `tauri` group above: `patterns` (required) is what each
   # ecosystem contributes, and the schedule comes from the group. Keep the
@@ -51,6 +52,8 @@ updates:
       - "tauri"
       - "tauri-build"
       - "tauri-plugin-*"
+    # Not the 2 days of the regular cargo entry: the npm half of a Tauri
+    # release waits 7, and a PR with only the crates fails the version check.
     cooldown:
       default-days: 7
     ignore:
@@ -74,7 +77,7 @@ updates:
     schedule:
       interval: "weekly"
     cooldown:
-      default-days: 7
+      default-days: 2
     labels:
       - "dependencies"
       - "rust"

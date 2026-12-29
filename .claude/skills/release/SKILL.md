@@ -33,7 +33,7 @@ through a PR into `dev`, which moves the release PR with it. A new
 `cargo audit` or `npm audit` advisory is fixed the same way, not deferred.
 
 **Dependency age** in the `pull_request` run compares against `main`, so it
-checks every version added since the last release again. A version that
+checks every npm version added since the last release again. A version that
 went into `dev` under the `dependency-age-exception` label fails again
 here until it is 7 days old. Tell the maintainer which versions it names;
 the release waits until they label the release PR or the versions age.

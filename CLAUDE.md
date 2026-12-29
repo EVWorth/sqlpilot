@@ -105,8 +105,8 @@ Code, commits, PRs, issues and log lines are written in normal English.
   of output reached 22 GB). The `rm -rf` deny rule blocks deleting those
   directories by hand on purpose.
 - The container's Node and npm can be older than `.node-version` pins, and
-  an older npm ignores `.npmrc`'s `min-release-age`. After any lockfile
-  change, run `node scripts/check-dependency-age.mjs --base origin/dev`.
+  an older npm ignores `.npmrc`'s `min-release-age`. After any
+  `package-lock.json` change, run `node scripts/check-dependency-age.mjs --base origin/dev`.
 - The GitHub MCP merge tool wants the head SHA in full (40 characters) in
   `expectedHeadSha`; a short one is refused. Take it from `pull_request_read`.
 - GitHub comments posted from a cloud session have their `@` mentions

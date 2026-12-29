@@ -224,7 +224,7 @@ impl QueryError {
                 // The extended code is the useful one: it separates a UNIQUE
                 // violation from a NOT NULL violation, where the primary code
                 // calls both "constraint failed".
-                code: Some(e.extended_code.unsigned_abs()),
+                code: Some(e.extended_code.unsigned_abs().get()),
                 sql_state: None,
                 completed_handles: None,
                 transaction: None,
