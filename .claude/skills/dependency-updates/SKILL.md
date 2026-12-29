@@ -21,7 +21,7 @@ SHA, `mergeable_state`, and its check runs on the head SHA.
 | Case                                   | What to do                                                                                                                                                                                                                                                                                                                                                         |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | CI green, including **Dependency age** | Merge (squash).                                                                                                                                                                                                                                                                                                                                                    |
-| **Dependency age** failed              | The PR adds a version under 7 days old, usually one its lockfile pulled in rather than the one it names. Leave it. Once the job's listed versions are 7 days old, update its branch (below) so the job runs again. Do not label it `dependency-age-exception`: that label is for urgent security fixes, and only the maintainer adds it.                           |
+| **Dependency age** failed              | The PR adds an npm version under 7 days old, usually one its lockfile pulled in rather than the one it names. Leave it. Once the job's listed versions are 7 days old, update its branch (below) so the job runs again. Do not label it `dependency-age-exception`: that label is for urgent security fixes, and only the maintainer adds it.                      |
 | Another check failed                   | Read the log. If the update broke something, fix the cause in a PR of your own into `dev` (with an issue, per `AGENTS.md`), merge it, then update the dependency PR's branch (below). If the failure is not the PR's (red on `dev` too), fix `dev` first the same way.                                                                                             |
 | `mergeable_state` dirty or behind      | Update its branch (below) and wait for the new head's CI.                                                                                                                                                                                                                                                                                                          |
 | The dprint plugin PR                   | Opened by Actions, so CI never runs on it. If it is behind `dev`, run `dprint-update.yml` on `dev` (`workflow_dispatch`); it rebuilds the same branch and PR. Then check it out in a worktree and run `npx dprint check --list-different` and `npm run type-check` there, and confirm each plugin version in `dprint.json` is at least 7 days old. Merge if clean. |
@@ -71,11 +71,14 @@ session's comments have their `@` mentions escaped (one was posted as
 
 ## 4. Checking ages yourself
 
-`node scripts/check-dependency-age.mjs --base origin/dev` lists every package
-version the working tree's lockfiles add over `dev` that is under 7 days old.
+`node scripts/check-dependency-age.mjs --base origin/dev` lists every npm
+package version the working tree adds over `dev` that is under 7 days old.
 CI runs the same script as the **Dependency age** job. In a cloud container,
 npm may be older than the version `.node-version` pins and ignore `.npmrc`'s
-`min-release-age`, so run this before committing any lockfile change.
+`min-release-age`, so run this before committing any
+`package-lock.json` change. Crates are not covered: Cargo holds every resolve in
+`src-tauri/` to 2 days itself, but keeps a younger version already in
+`Cargo.lock`, so check the crates a Dependabot PR pulls in on crates.io.
 
 A new worktree has no `node_modules`, and the commit hook's unit tests fail
 without them. Run `npm audit --audit-level=critical`, then `npm ci`, before the
